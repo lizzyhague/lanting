@@ -2,9 +2,9 @@
 
 English | [中文](deployment.zh-CN.md)
 
-The backend listens only on `127.0.0.1`, using port `3010` by default. To access it from another
-device, put it behind an HTTPS reverse proxy or a private-network entry point. Do not expose the
-Node.js listener directly to a local network or the public internet.
+The backend's web listener binds only to `127.0.0.1`, using port `3010` by default. To access it from
+another device, put it behind an HTTPS reverse proxy or a private-network entry point. Do not expose
+the Node.js listener directly to a local network or the public internet.
 
 The `deploy/` directory contains generic systemd and launchd examples whose values are all
 `__PLACEHOLDERS__`. They are starting points rather than production configurations. Each deployment
@@ -72,6 +72,7 @@ Edit `.env` and set at least the login token. The available environment variable
 | `DATA_DIR` | Directory for groups, transcripts, settings, and state kept by CLI integrations; defaults to `./data` |
 | `AI_REMOTE_UPLOAD_SOCKET` | Unix socket for ai-remote-upload; defaults to `~/.local/share/ai-remote/upload.sock` |
 | `AI_REMOTE_UPLOAD_ROOT` | Storage directory for ai-remote-upload; used when deriving the default `blobs` directory passed to Antigravity (defaults to `${XDG_DATA_HOME:-~/.local/share}/ai-remote/uploads`) |
+| `LANTING_EXPORT_SOCKET` | Local read-only export socket; defaults to `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`; `off` disables the listener |
 | `ALLOWED_ORIGINS` | Additional allowed browser origins, separated by commas |
 
 `config.json` defines the project root and the path to each AI CLI:
@@ -107,6 +108,35 @@ and one primary color, and multiple AIs may use the same CLI type. On first star
 one AI for each CLI configured in `config.json`; it does not add more automatically afterward.
 
 `.env`, `config.json`, and `data/` contain local data and must not be committed.
+
+### Read-only conversation export
+
+lanting offers a separate HTTP API over a Unix socket for local tools running under the same system
+account. The socket directory has mode `0700` and the socket has mode `0600`; access is controlled by
+filesystem permissions. These routes are separate from the browser's HTTP and WebSocket entry points.
+
+The listener starts by default, but conversation export is denied by default, including for existing
+data without export settings. In Settings, use the **Conversation export** tab to choose the overall
+Allow/Deny default and a Follow default/Allow/Deny rule for each current project directory. In a group,
+use **+ → Conversation export** to choose Follow directory/Allow/Deny. A group's explicit choice takes
+precedence over its directory rule, which takes precedence over the overall default. Changing the
+overall default preserves explicit directory choices. Archived groups remain exportable when allowed;
+groups in trash or being permanently deleted are excluded.
+
+The API provides:
+
+- `GET /v1/groups`: currently allowed groups and metadata, including the last chat message's sequence
+  and time;
+- `GET /v1/groups/:groupId/messages?afterSeq=0&limit=200`: incremental user messages and AI replies,
+  including completed/interrupted/failed reply status, with system notices filtered out;
+- `GET` or `HEAD /v1/groups/:groupId/attachments/:attachmentId`: on-demand attachment bytes through
+  ai-remote-upload. Each attachment's `contentPath` is relative to this socket API. Reads check the
+  current group policy and lifecycle; attachment metadata omits host storage paths.
+
+`LANTING_EXPORT_SOCKET` overrides the path; `~` is expanded. Otherwise the path uses `XDG_DATA_HOME`
+when nonempty, or `~/.local/share`. Set `LANTING_EXPORT_SOCKET=off` to disable the listener. Multiple
+instances under one account need different socket paths, or export disabled on the additional
+instances. Restart after changing this environment variable.
 
 ## 3. Run in the foreground once
 

@@ -2,7 +2,7 @@
 
 [English](deployment.md) | 中文
 
-后端只监听 `127.0.0.1`，默认端口 `3010`。要从别的设备访问，外层用 HTTPS 反向代理或
+后端的网页入口只监听 `127.0.0.1`，默认端口 `3010`。要从别的设备访问，外层用 HTTPS 反向代理或
 私有网络入口，不要把 Node 监听地址直接暴露到局域网或公网。
 
 `deploy/` 下有 systemd 与 launchd 的通用样例，里面全部是 `__占位符__`。它们只是起点，
@@ -58,6 +58,7 @@ chmod 600 .env config.json
 | `DATA_DIR` | 群、群聊记录、设置以及各 CLI 接入保存的状态的存放目录，默认 `./data` |
 | `AI_REMOTE_UPLOAD_SOCKET` | ai-remote-upload 的 Unix socket，默认 `~/.local/share/ai-remote/upload.sock` |
 | `AI_REMOTE_UPLOAD_ROOT` | ai-remote-upload 的存储目录；用于推导默认传给 Antigravity 的 `blobs` 目录，默认 `${XDG_DATA_HOME:-~/.local/share}/ai-remote/uploads` |
+| `LANTING_EXPORT_SOCKET` | 本机对话只读导出 socket，默认 `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`；设为 `off` 关闭监听 |
 | `ALLOWED_ORIGINS` | 额外允许的浏览器 Origin，逗号分隔 |
 
 `config.json` 提供项目根目录和各 AI 的 CLI 路径：
@@ -92,6 +93,32 @@ chmod 600 .env config.json
 自动添加。
 
 `.env`、`config.json` 和 `data/` 都是本机数据，不提交。
+
+### 对话只读导出
+
+lanting 通过独立的 Unix socket HTTP 接口，为本机同一系统账户下的工具提供只读出口。
+socket 目录权限为 `0700`，socket 权限为 `0600`，通过文件系统权限控制访问。
+这些路由与浏览器使用的 HTTP、WebSocket 入口分开。
+
+导出监听默认启动，但对话策略默认禁止；没有导出设置的旧数据也按禁止处理。在设置的
+**对话导出**标签中，可选择总默认的「允许／禁止」，并为每个当前项目目录选择
+「跟随默认／允许／禁止」。在群内 **+ → 对话导出**中，可选择「跟随目录／允许／禁止」。
+单群的显式选择优先于目录规则，目录规则优先于总默认。切换总默认时，目录上显式设置的
+允许或禁止保持不变。归档群在策略允许时仍可导出；回收站和永久删除中的群排除。
+
+接口提供：
+
+- `GET /v1/groups`：当前允许导出的群及元信息，包含最后一条聊天消息的序号和时间；
+- `GET /v1/groups/:groupId/messages?afterSeq=0&limit=200`：增量用户发言和 AI 回复，
+  带完成／中断／失败状态，过滤群内系统通知；
+- `GET` 或 `HEAD /v1/groups/:groupId/attachments/:attachmentId`：通过 ai-remote-upload
+  按需读取附件。附件的 `contentPath` 相对于这个 socket 接口，读取时检查当前群策略和生命周期，
+  附件元数据不含宿主存储路径。
+
+`LANTING_EXPORT_SOCKET` 可覆盖 socket 路径，支持展开 `~`。未指定时，优先使用非空的
+`XDG_DATA_HOME`，否则使用 `~/.local/share`。设为 `LANTING_EXPORT_SOCKET=off` 可关闭监听。
+同一账户运行多个实例时，要分别设置不同的 socket 路径，或关闭其他实例的导出监听。
+修改这个环境变量后需重启。
 
 ## 3. 先前台跑一次
 

@@ -7,9 +7,9 @@ AIs, such as Claude Code, Codex and Grok, into one group, so you can discuss a p
 from a web page on your phone or computer. Each AI keeps running as its own CLI on the host, in the
 group's working directory, with its own tools and permissions.
 
-The backend is a Node.js service that listens only on `127.0.0.1`. The browser talks to it over a
-restricted WebSocket protocol; the backend drives each CLI through that CLI's own SDK or protocol. The
-browser can neither reach the CLIs directly nor choose an arbitrary working directory.
+The backend is a Node.js service whose browser-facing listener binds only to `127.0.0.1`. The browser
+talks to it over a restricted WebSocket protocol; the backend drives each CLI through that CLI's own
+SDK or protocol. The browser can neither reach the CLIs directly nor choose an arbitrary working directory.
 
 > This project is not an official product of any AI vendor, and it is not a multi-user account system.
 > It assumes the person who deploys it is the only trusted user. Do not offer an instance to strangers as a
@@ -33,6 +33,8 @@ browser can neither reach the CLIs directly nor choose an arbitrary working dire
   for download from file cards in the chat;
 - After signing in, view Markdown documents and images inside the project root and `~/preview`; there is
   no source viewing, download action or directory browsing on the preview page;
+- Read-only conversation export through a private local Unix socket; denied by default, with overall,
+  project-directory and per-group controls in Settings and the group's plus menu;
 - Pin groups, move them to trash, and restore them within 30 days; a permanent delete also deletes the
   AIs' native sessions where the CLI supports it;
 - Interface in Chinese or English, light and dark themes, installable as a PWA.
@@ -45,6 +47,7 @@ Phone or computer browser
   -> lanting on 127.0.0.1:<PORT>
   -> ai-remote-upload on a Unix socket (attachments, optional)
   -> one CLI process or SDK session per AI in the group
+Local tools under the same account -> lanting's private Unix socket (read-only export, optional)
 ```
 
 ## Requirements

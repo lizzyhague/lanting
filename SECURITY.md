@@ -27,8 +27,13 @@ Several AIs run in the same group with the same system account. Text that one AI
 and the contents of files and attachments, reach the other AIs as conversation, not as instructions from
 you. Treat it as untrusted input, and approve tool calls with that in mind.
 
-The service always listens on `127.0.0.1`. Remote access must go through a controlled HTTPS entry point,
+The service's web listener always binds to `127.0.0.1`. Remote access must go through a controlled HTTPS entry point,
 not by changing the source or mapping the port to the public internet.
+
+Local read-only conversation export uses a separate Unix socket, with mode `0700` on its directory
+and `0600` on the socket. It uses filesystem permissions instead of browser login and returns only
+groups allowed by the current export policy. The initial policy denies export. Configuration and
+available routes are described in the [deployment guide](docs/deployment.md#read-only-conversation-export).
 
 lanting does not override the CLIs' permission defaults: when no permission mode is chosen, each CLI uses
 its own. A deployer who raises permissions also takes on the larger risk of a leaked token.
