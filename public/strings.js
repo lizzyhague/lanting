@@ -272,6 +272,9 @@ window.lantingStrings = {
   "plus.settings": { zh: "AI 设置", en: "AI settings" },
   "plus.usage": { zh: "AI usage", en: "AI usage" },
   "plus.usageOff": { zh: "关闭", en: "Off" },
+  "plus.export": { zh: "对话导出", en: "Conversation export" },
+  "plus.exportInheritAllow": { zh: "跟随目录（当前允许）", en: "Follow directory (currently allowed)" },
+  "plus.exportInheritDeny": { zh: "跟随目录（当前禁止）", en: "Follow directory (currently denied)" },
   "plus.all": { zh: "全部", en: "All" },
   "compact.startFailed": { zh: "没有开始压缩：{error}", en: "Compaction didn't start: {error}" },
 

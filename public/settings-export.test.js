@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { lantingI18n, t } from "./i18n.test-support.js";
+import { usageCandidates } from "./agents.js";
 
 const [source, html] = await Promise.all([
   readFile(new URL("./app.js", import.meta.url), "utf8"),
@@ -35,7 +36,16 @@ class FakeElement {
     this.tabIndex = 0;
     this.className = "";
     this.value = "";
-    this.classList = { add() {} };
+    this.classList = {
+      add: (name) => this.classList.toggle(name, true),
+      toggle: (name, force) => {
+        const names = new Set(this.className.split(" ").filter(Boolean));
+        const enabled = force ?? !names.has(name);
+        if (enabled) names.add(name);
+        else names.delete(name);
+        this.className = [...names].join(" ");
+      },
+    };
   }
   append(...children) {
     for (const child of children) {
@@ -85,11 +95,16 @@ class FakeElement {
   focus() { this.document.activeElement = this; }
   showModal() { this.open = true; }
   close() { this.open = false; }
+  get text() { return this.textContent + this.children.map((child) => child.text).join(""); }
 }
 
 function harness({ directories = ["one", "two", "three"], policy = { default: "deny", directories: {} } } = {}) {
   lantingI18n.set("zh");
-  const document = { activeElement: null, createElement: (tag) => new FakeElement(document, tag) };
+  const document = {
+    activeElement: null,
+    createElement: (tag) => new FakeElement(document, tag),
+    createTextNode(text) { const node = new FakeElement(document, "#text"); node.textContent = text; return node; },
+  };
   const ids = new Map();
   for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\sid="([^"]+)"[^>]*>/gu)) {
     const node = new FakeElement(document, match[1]);
@@ -119,6 +134,7 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     savingExportDefault: false, savingExportDirectories: new Set(),
     settingsErrors: new Map(), settingsNameDrafts: new Map(), expandedSettingsAgents: new Set(), settingsCatalogs: new Map(),
     openColorAgentId: null, selectedAgentId: null, current: null,
+    plusLevel: "root", groups: new Map(), callOrder: [], drafts: [],
   };
   const requests = [];
   const pending = [];
@@ -128,6 +144,9 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     byId: (id) => ids.get(id),
     window: { addEventListener: (name, listener) => { windowListeners[name] = listener; } },
     closeSettingsColorPicker() { state.openColorAgentId = null; },
+    closeAgentPanel() { state.openAgent = null; elements.agentPanel.hidden = true; },
+    positionPlusSubmenu() {}, usageCandidates,
+    renderHeader() {}, renderCallPicks() {}, renderAgentPanel() {}, renderTimeline() {}, renderApprovals() {}, renderDrafts() {},
     loadAvailableSettingsCatalogs() {}, updateSettingsActions() {}, renderCreateForm() {}, renderGroupList() {},
     loadDisplayTimezone: () => "device", selectionBar: { relabel() {} },
     settingsCatalogKey: (id) => id,
@@ -148,6 +167,11 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     section("function settingsAgent(", "function configuredKind("),
     section("function renderSettingsDialog(", "function settingsAgentRow("),
     section("function handleEvent(", "/* ---------- App state and group creation ---------- */"),
+    section("function closePopovers(", "function closeSettingsColorPicker("),
+    section("function resolvedDirectoryExportPolicy(", "function positionPlusSubmenu("),
+    section("function menuItem(", "async function compact("),
+    section("async function setGroupExportPolicy(", 'document.addEventListener("visibilitychange"'),
+    section("function renderComposer(", 'elements.composer.addEventListener("submit"'),
   ].join("\n"), context);
   return { context, state, elements, tabs, ids, requests, pending, document,
     open: () => elements.settingsButton.emit("click"),
@@ -159,6 +183,18 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     settings: (exportPolicy) => ({ ...state.settings, exportPolicy }),
     async respond(settings) { pending.shift().resolve({ settings }); await flush(); },
     async fail(message) { pending.shift().reject(new Error(message)); await flush(); },
+    async respondGroup(group) { pending.shift().resolve({ group }); await flush(); },
+    groupMenu(overrides = {}) {
+      const group = { id: "group-one", directory: "one", exportPolicy: "inherit", members: ["claude"],
+        unavailable: [], features: { claude: ["usage", "compact"] }, callOrder: [], busy: false, usageAgent: null, ...overrides };
+      state.current = { group, transcript: [], round: null, compaction: null };
+      state.currentGroupId = group.id;
+      state.groups.set(group.id, group);
+      this.openExportMenu();
+      return group;
+    },
+    openExportMenu() { elements.plusMenu.hidden = false; state.plusLevel = "export"; context.renderPlusMenu(); },
+    exportChoice: (policy) => elements.plusSubmenu.children[["inherit", "allow", "deny"].indexOf(policy) + 1],
     setLanguage(language) { lantingI18n.set(language); windowListeners["lanting-languagechange"](); },
   };
 }
@@ -354,4 +390,137 @@ test("export controls are disabled while disconnected and cannot start a save", 
   await h.context.saveExportDefault("allow");
   await h.context.saveExportDirectory("one", "allow");
   assert.equal(h.requests.length, 0);
+});
+
+test("the group menu opens export choices and can return to the root menu", () => {
+  const h = harness();
+  h.groupMenu();
+  h.elements.plusSubmenu.children[0].emit("click");
+  assert.equal(h.elements.plusSubmenu.hidden, true);
+  assert.deepEqual(h.elements.plusMenu.children.map((item) => item.text), ["添加附件", "压缩上下文", "AI 设置", "AI usage", "对话导出"]);
+  h.elements.plusMenu.children.at(-1).emit("click");
+  assert.equal(h.state.plusLevel, "export");
+  assert.equal(h.elements.plusSubmenu.hidden, false);
+  assert.deepEqual(h.elements.plusSubmenu.children.map((item) => item.text), ["‹ 对话导出", "跟随目录（当前禁止）", "允许", "禁止"]);
+  assert.match(h.elements.plusSubmenu.children[0].className, /menu-back/u);
+});
+
+test("group inheritance labels resolve directory overrides before the default and ignore prototype keys", () => {
+  const h = harness();
+  const cases = [
+    [{ default: "allow", directories: {} }, "one", "跟随目录（当前允许）"],
+    [{ default: "deny", directories: { one: "allow" } }, "one", "跟随目录（当前允许）"],
+    [{ default: "allow", directories: { one: "deny" } }, "one", "跟随目录（当前禁止）"],
+    [{ default: "deny", directories: {} }, "constructor", "跟随目录（当前禁止）"],
+    [{ default: "deny", directories: {} }, "__proto__", "跟随目录（当前禁止）"],
+    [{ default: "deny", directories: JSON.parse('{"__proto__":"allow"}') }, "__proto__", "跟随目录（当前允许）"],
+  ];
+  for (const [policy, directory, expected] of cases) {
+    h.state.settings.exportPolicy = policy;
+    h.groupMenu({ directory, exportPolicy: "deny" });
+    assert.equal(h.exportChoice("inherit").text, expected);
+  }
+  delete h.state.settings.exportPolicy;
+  h.groupMenu({ exportPolicy: undefined });
+  assert.equal(h.exportChoice("inherit").text, "跟随目录（当前禁止）");
+  assert.equal(h.exportChoice("inherit").getAttribute("aria-checked"), "true");
+});
+
+test("group export choices mark exactly the saved override as selected", () => {
+  const h = harness();
+  for (const policy of ["inherit", "allow", "deny"]) {
+    h.groupMenu({ exportPolicy: policy });
+    for (const choice of ["inherit", "allow", "deny"]) {
+      assert.equal(h.exportChoice(choice).getAttribute("aria-checked"), String(policy === choice));
+    }
+  }
+});
+
+test("group export choices close the menu, skip unchanged values and apply saved group updates", async () => {
+  const h = harness();
+  const group = h.groupMenu();
+  h.exportChoice("inherit").emit("click");
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.elements.plusMenu.hidden, true);
+  assert.equal(h.elements.plusSubmenu.hidden, true);
+  h.openExportMenu();
+  h.elements.composerStatus.textContent = "previous error";
+  h.exportChoice("allow").emit("click");
+  assert.deepEqual(h.requests, [{ type: "group.export", payload: { groupId: group.id, policy: "allow" } }]);
+  assert.equal(h.elements.composerStatus.textContent, "");
+  await h.respondGroup({ ...group, exportPolicy: "allow" });
+  assert.equal(h.state.current.group.exportPolicy, "allow");
+  assert.equal(h.state.groups.get(group.id).exportPolicy, "allow");
+  h.openExportMenu();
+  assert.equal(h.exportChoice("allow").getAttribute("aria-checked"), "true");
+  h.exportChoice("allow").emit("click");
+  assert.equal(h.requests.length, 1);
+});
+
+test("failed group export saves show an error and retain the saved override", async () => {
+  const h = harness();
+  h.groupMenu();
+  h.exportChoice("deny").emit("click");
+  await h.fail("group save failed");
+  assert.equal(h.elements.composerStatus.textContent, "group save failed");
+  assert.equal(h.state.current.group.exportPolicy, "inherit");
+});
+
+test("group export changes remain available during replies and compaction but require login", async () => {
+  const h = harness();
+  const group = h.groupMenu({ busy: true });
+  h.state.current.round = {};
+  h.state.current.compaction = {};
+  h.context.renderPlusMenu();
+  for (const policy of ["inherit", "allow", "deny"]) assert.equal(h.exportChoice(policy).disabled, false);
+  h.exportChoice("deny").emit("click");
+  await h.respondGroup({ ...group, exportPolicy: "deny" });
+  h.state.authenticated = false;
+  h.openExportMenu();
+  for (const policy of ["inherit", "allow", "deny"]) assert.equal(h.exportChoice(policy).disabled, true);
+  await h.context.setGroupExportPolicy("allow");
+  assert.equal(h.requests.length, 1);
+});
+
+test("open group export menus reflect shared directory and group policy changes", () => {
+  const h = harness();
+  const group = h.groupMenu();
+  h.context.handleEvent({ type: "settings.updated", settings: h.settings({ default: "allow", directories: {} }) });
+  assert.equal(h.exportChoice("inherit").text, "跟随目录（当前允许）");
+  h.context.handleEvent({ type: "settings.updated", settings: h.settings({ default: "allow", directories: { one: "deny" } }) });
+  assert.equal(h.exportChoice("inherit").text, "跟随目录（当前禁止）");
+  h.context.handleEvent({ type: "group.updated", group: { ...group, exportPolicy: "allow" } });
+  assert.equal(h.exportChoice("allow").getAttribute("aria-checked"), "true");
+  assert.equal(h.exportChoice("inherit").getAttribute("aria-checked"), "false");
+});
+
+test("a late export save result updates its group without changing the newly opened group", async () => {
+  const h = harness();
+  const first = h.groupMenu();
+  h.exportChoice("allow").emit("click");
+  h.groupMenu({ id: "group-two", exportPolicy: "deny" });
+  await h.respondGroup({ ...first, exportPolicy: "allow" });
+  assert.equal(h.state.current.group.id, "group-two");
+  assert.equal(h.state.current.group.exportPolicy, "deny");
+  assert.equal(h.state.groups.get(first.id).exportPolicy, "allow");
+});
+
+test("a late export save error stays out of another group's composer", async () => {
+  const h = harness();
+  h.groupMenu();
+  h.exportChoice("allow").emit("click");
+  h.groupMenu({ id: "group-two" });
+  h.elements.composerStatus.textContent = "current group status";
+  await h.fail("previous group error");
+  assert.equal(h.elements.composerStatus.textContent, "current group status");
+});
+
+test("group export menus relabel when the interface language changes", () => {
+  const h = harness({ policy: { default: "allow", directories: {} } });
+  h.groupMenu();
+  h.setLanguage("en");
+  assert.deepEqual(h.elements.plusSubmenu.children.map((item) => item.text), [
+    "‹ Conversation export", "Follow directory (currently allowed)", "Allow", "Deny",
+  ]);
+  h.setLanguage("zh");
 });

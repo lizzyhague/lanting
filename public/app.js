@@ -263,7 +263,7 @@ const state = {
   savingSettings: new Set(),
   /** AI whose settings dialog is open. */
   openAgent: null,
-  /** Current level of the + menu: root, compact, settings, or usage. */
+  /** Current level of the + menu: root, compact, settings, usage, or export. */
   plusLevel: "root",
   /** Countdown timer for approval cards; null when no approvals are pending. */
   countdownTimer: null,
@@ -648,6 +648,7 @@ function applySettings(settings) {
   renderCreateForm();
   renderSettingsDialog();
   loadAvailableSettingsCatalogs();
+  renderPlusMenu();
 }
 
 function renderCreateForm() {
@@ -1167,6 +1168,18 @@ async function setUsageAgent(agent) {
     if (data?.group) handleEvent({ type: "group.updated", group: data.group });
   } catch (error) {
     elements.composerStatus.textContent = errorMessage(error);
+  }
+}
+
+async function setGroupExportPolicy(policy) {
+  const group = state.current?.group;
+  if (!group || !state.authenticated || policy === (group.exportPolicy ?? "inherit")) return;
+  elements.composerStatus.textContent = "";
+  try {
+    const data = await request("group.export", { groupId: group.id, policy });
+    if (data?.group) handleEvent({ type: "group.updated", group: data.group });
+  } catch (error) {
+    if (state.current?.group.id === group.id) elements.composerStatus.textContent = errorMessage(error);
   }
 }
 
@@ -1718,6 +1731,12 @@ function groupBusy() {
   return Boolean(current?.group.busy || current?.round || current?.compaction);
 }
 
+function resolvedDirectoryExportPolicy(directory) {
+  const policy = state.settings?.exportPolicy;
+  const directories = policy?.directories ?? {};
+  return Object.hasOwn(directories, directory) ? directories[directory] : policy?.default ?? "deny";
+}
+
 /** + menu: group-level shared actions, in two levels. Compact context opens a choice of one AI or all. */
 function renderPlusMenu() {
   const group = state.current?.group;
@@ -1738,12 +1757,13 @@ function renderPlusMenu() {
   const settingsItem = submenuItem(t("plus.settings"), "settings");
   // Hidden, not grayed out, when no member can be chosen.
   const usageItem = usageMembers.length > 0 ? submenuItem(t("plus.usage"), "usage") : null;
+  const exportItem = submenuItem(t("plus.export"), "export");
   const attachItem = menuItem(t("plus.attach"), null, !state.authenticated, () => {
     closePopovers();
     elements.fileInput.click();
   });
   elements.plusMenu.replaceChildren(
-    ...[attachItem, compactItem, settingsItem, usageItem].filter(Boolean),
+    ...[attachItem, compactItem, settingsItem, usageItem, exportItem].filter(Boolean),
   );
 
   if (state.plusLevel === "root") {
@@ -1751,7 +1771,27 @@ function renderPlusMenu() {
     return;
   }
   elements.plusSubmenu.hidden = false;
-  if (state.plusLevel === "usage") {
+  if (state.plusLevel === "export") {
+    const back = menuItem(`‹ ${t("plus.export")}`, null, false, () => {
+      state.plusLevel = "root";
+      renderPlusMenu();
+    });
+    back.classList.add("menu-back");
+    const inheritLabel = resolvedDirectoryExportPolicy(group.directory) === "allow"
+      ? t("plus.exportInheritAllow") : t("plus.exportInheritDeny");
+    const currentPolicy = group.exportPolicy ?? "inherit";
+    const choices = [["inherit", inheritLabel], ["allow", t("export.allow")], ["deny", t("export.deny")]]
+      .map(([policy, label]) => {
+        const selected = policy === currentPolicy;
+        const item = menuItem(label, null, !state.authenticated, () => {
+          closePopovers();
+          if (!selected) void setGroupExportPolicy(policy);
+        });
+        item.setAttribute("aria-checked", String(selected));
+        return item;
+      });
+    elements.plusSubmenu.replaceChildren(back, ...choices);
+  } else if (state.plusLevel === "usage") {
     const back = menuItem(`‹ ${t("plus.usage")}`, null, false, () => {
       state.plusLevel = "root";
       renderPlusMenu();
