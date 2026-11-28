@@ -240,13 +240,15 @@ test("incremental messages preserve sequence gaps and reply states while excludi
   assert.deepEqual(first.messages.map((entry) => entry.seq), [1, 3]);
   assert.equal(first.group.lastMessageSeq, 5);
   assert.deepEqual(first.messages[0]!.attachments, [{ id: ATTACHMENT_ID, originalName: "plan.pdf", mimeType: "application/pdf",
-    kind: "file", size: 3, contentPath: f.attachmentPath }]);
+    kind: "file", size: 3, path: ATTACHMENT.path, contentPath: f.attachmentPath }]);
   const second = json<{ messages: ExportMessage[]; hasMore: boolean }>(await f.get(`${f.messagesPath}?afterSeq=3&limit=2`));
   assert.equal(second.hasMore, false);
   assert.deepEqual(second.messages.map((entry) => [entry.seq, entry.status]), [[4, "interrupted"], [5, "failed"]]);
   assert.deepEqual(Object.keys(second.messages[0]!).sort(), ["at", "from", "seq", "status", "text"]);
   const all = await f.get(f.messagesPath);
-  assert.equal(all.body.includes("/private/"), false);
+  assert.equal(all.body.includes("/private/projects/"), false);
+  assert.equal(all.body.includes("/private/error"), false);
+  assert.equal(all.body.includes("/private/tool"), false);
   assert.deepEqual(json<{ messages: ExportMessage[] }>(all).messages.map((entry) => entry.status), [undefined, "completed", "interrupted", "failed"]);
   assert.deepEqual(json<{ messages: ExportMessage[]; hasMore: boolean }>(await f.get(`${f.messagesPath}?afterSeq=6`)).messages, []);
   assert.equal(json<{ hasMore: boolean }>(await f.get(`${f.messagesPath}?afterSeq=999`)).hasMore, false);

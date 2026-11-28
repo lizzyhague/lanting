@@ -112,8 +112,8 @@ socket 目录权限为 `0700`，socket 权限为 `0600`，通过文件系统权�
 - `GET /v1/groups/:groupId/messages?afterSeq=0&limit=200`：增量用户发言和 AI 回复，
   带完成／中断／失败状态，过滤群内系统通知；
 - `GET` 或 `HEAD /v1/groups/:groupId/attachments/:attachmentId`：通过 ai-remote-upload
-  按需读取附件。附件的 `contentPath` 相对于这个 socket 接口，读取时检查当前群策略和生命周期，
-  附件元数据不含宿主存储路径。
+  按需读取附件。附件元数据同时提供本机存储 `path`（供同账户本机工具按需读取）与相对于这个
+  socket 接口的 `contentPath`；经接口读取时检查当前群策略和生命周期。
 
 `LANTING_EXPORT_SOCKET` 可覆盖 socket 路径，支持展开 `~`。未指定时，优先使用非空的
 `XDG_DATA_HOME`，否则使用 `~/.local/share`。设为 `LANTING_EXPORT_SOCKET=off` 可关闭监听。

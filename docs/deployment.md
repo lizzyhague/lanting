@@ -130,8 +130,9 @@ The API provides:
 - `GET /v1/groups/:groupId/messages?afterSeq=0&limit=200`: incremental user messages and AI replies,
   including completed/interrupted/failed reply status, with system notices filtered out;
 - `GET` or `HEAD /v1/groups/:groupId/attachments/:attachmentId`: on-demand attachment bytes through
-  ai-remote-upload. Each attachment's `contentPath` is relative to this socket API. Reads check the
-  current group policy and lifecycle; attachment metadata omits host storage paths.
+  ai-remote-upload. Each attachment includes both its local storage `path` (for same-account local
+  tools) and a `contentPath` relative to this socket API; reads check the current group policy and
+  lifecycle.
 
 `LANTING_EXPORT_SOCKET` overrides the path; `~` is expanded. Otherwise the path uses `XDG_DATA_HOME`
 when nonempty, or `~/.local/share`. Set `LANTING_EXPORT_SOCKET=off` to disable the listener. Multiple

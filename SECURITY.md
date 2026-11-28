@@ -55,8 +55,8 @@ Do not commit the following to the repository or attach them to public reports:
 
 Attachments are stored by the separate ai-remote-upload service. Only the service account should be able
 to access its storage and Unix socket, and the socket must not be forwarded to the network. The browser is
-shown only original attachment names, never server paths; the paths go only to the AIs called in that
-round.
+shown only original attachment names, never server paths; the paths stay on the host for the group's AIs
+and the same-account local export socket.
 
 If you suspect the token has leaked, generate a new one at once, update the service environment and
 restart the service; every sign-in cookie issued under the old token becomes invalid with it. Removing a

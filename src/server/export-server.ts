@@ -28,7 +28,7 @@ export type ExportGroup = Pick<Group,
 type ExportableEntry = TranscriptEntry & { from: Exclude<Speaker, { role: "notice" }> };
 
 export type ExportMessage = Pick<ExportableEntry, "seq" | "at" | "from" | "text" | "status"> & {
-  attachments?: (Omit<StoredAttachment, "path"> & { contentPath: string })[];
+  attachments?: (StoredAttachment & { contentPath: string })[];
 };
 
 export type ExportServerOptions = {
@@ -279,6 +279,7 @@ function exportMessage(groupId: string, entry: ExportableEntry): ExportMessage {
       mimeType: attachment.mimeType,
       kind: attachment.kind,
       size: attachment.size,
+      path: attachment.path,
       contentPath: `/v1/groups/${groupId}/attachments/${encodeURIComponent(attachment.id)}`,
     })) } : {}),
   };
