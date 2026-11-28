@@ -141,6 +141,11 @@ const elements = {
   collapseSidebarButton: byId("collapse-sidebar-button"),
   settingsDialog: byId("settings-dialog"),
   settingsCloseButton: byId("settings-close-button"),
+  settingsTabs: byId("settings-tabs"),
+  infoCollaboration: byId("info-collaboration"),
+  exportDefaultOptions: byId("export-default-options"),
+  exportDirectoryList: byId("export-directory-list"),
+  exportPolicyStatus: byId("export-policy-status"),
   themeSetting: byId("theme-setting"),
   themeOptions: byId("theme-options"),
   languageSetting: byId("language-setting"),
@@ -208,8 +213,11 @@ const state = {
   groups: new Map(),
   /** AIs checked when creating a group. */
   createMembers: new Set(),
-  /** Backend settings: { username, agents, initialized, createMembers, collaboration } */
+  /** Backend settings: { username, agents, initialized, createMembers, collaboration, exportPolicy } */
   settings: null,
+  settingsTab: "general",
+  savingExportDefault: false,
+  savingExportDirectories: new Set(),
   /** Model and permission lists for the settings page, keyed by "internal id:CLI kind". */
   settingsCatalogs: new Map(),
   savingDefaults: new Set(),
@@ -2114,6 +2122,43 @@ async function saveSettings(agent, settings) {
 
 /* ---------- Settings ---------- */
 
+const SETTINGS_TABS = ["general", "agents", "export"];
+
+function setSettingsTab(tab, focus = false) {
+  if (!SETTINGS_TABS.includes(tab)) return;
+  closeSettingsColorPicker();
+  elements.infoCollaboration.hidePopover?.();
+  state.settingsTab = tab;
+  for (const button of elements.settingsTabs.querySelectorAll("[data-settings-tab]")) {
+    const selected = button.dataset.settingsTab === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    byId(button.getAttribute("aria-controls")).hidden = !selected;
+    if (selected && focus) button.focus();
+  }
+  elements.settingsDialog.scrollTop = 0;
+  renderSettingsDialog();
+}
+
+elements.settingsTabs.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-settings-tab]");
+  if (button) setSettingsTab(button.dataset.settingsTab, true);
+});
+
+elements.settingsTabs.addEventListener("keydown", (event) => {
+  const button = event.target.closest("[data-settings-tab]");
+  if (!button) return;
+  const current = SETTINGS_TABS.indexOf(button.dataset.settingsTab);
+  let next;
+  if (event.key === "ArrowRight") next = (current + 1) % SETTINGS_TABS.length;
+  else if (event.key === "ArrowLeft") next = (current + SETTINGS_TABS.length - 1) % SETTINGS_TABS.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = SETTINGS_TABS.length - 1;
+  else return;
+  event.preventDefault();
+  setSettingsTab(SETTINGS_TABS[next], true);
+});
+
 elements.settingsButton.addEventListener("click", () => {
   if (!state.settings) return;
   state.settingsErrors.clear();
@@ -2127,6 +2172,8 @@ elements.settingsButton.addEventListener("click", () => {
   elements.collaborationInput.removeAttribute("aria-invalid");
   elements.collaborationStatus.textContent = "";
   elements.settingsStatus.textContent = "";
+  elements.exportPolicyStatus.textContent = "";
+  setSettingsTab("general");
   renderThemeChoice();
   renderLanguageChoice();
   renderTimezoneChoice();
@@ -2134,6 +2181,101 @@ elements.settingsButton.addEventListener("click", () => {
   renderSettingsDialog();
   loadAvailableSettingsCatalogs();
 });
+
+function renderExportPolicySettings() {
+  if (!elements.settingsDialog.open || !state.settings) return;
+  const policy = state.settings.exportPolicy ?? { default: "deny", directories: {} };
+  for (const button of elements.exportDefaultOptions.querySelectorAll("[data-export-default]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.exportDefault === policy.default));
+    button.disabled = state.savingExportDefault || !state.authenticated;
+  }
+  const list = elements.exportDirectoryList;
+  if (state.directories.length === 0) {
+    const hint = statusLine(t("export.noDirectories"));
+    list.replaceChildren(hint);
+    return;
+  }
+  const existing = new Map([...list.children].map((row) => [row.dataset.exportDirectory, row]));
+  const rows = state.directories.map((directory) => {
+    const row = existing.get(directory) ?? exportDirectoryRow(directory);
+    const selected = Object.hasOwn(policy.directories, directory) ? policy.directories[directory] : "inherit";
+    const options = row.querySelector("[role=group]");
+    options.setAttribute("aria-label", t("export.directoryRule", { directory }));
+    for (const button of options.querySelectorAll("[data-export-policy]")) {
+      button.textContent = t(`export.${button.dataset.exportPolicy}`);
+      button.setAttribute("aria-pressed", String(button.dataset.exportPolicy === selected));
+      button.disabled = state.savingExportDirectories.has(directory) || !state.authenticated;
+    }
+    return row;
+  });
+  // Keep existing controls in place so shared settings updates don't remove keyboard focus.
+  if (rows.length !== list.children.length || rows.some((row, index) => list.children[index] !== row)) {
+    list.replaceChildren(...rows);
+  }
+}
+
+function exportDirectoryRow(directory) {
+  const row = document.createElement("div");
+  row.className = "export-directory-row";
+  row.dataset.exportDirectory = directory;
+  const name = document.createElement("span");
+  name.className = "export-directory-name";
+  name.textContent = directory;
+  name.title = directory;
+  const options = document.createElement("div");
+  options.className = "theme-options export-policy-options";
+  options.setAttribute("role", "group");
+  for (const policy of ["inherit", "allow", "deny"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.exportPolicy = policy;
+    button.addEventListener("click", () => void saveExportDirectory(directory, policy));
+    options.append(button);
+  }
+  row.append(name, options);
+  return row;
+}
+
+elements.exportDefaultOptions.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-export-default]");
+  if (button) void saveExportDefault(button.dataset.exportDefault);
+});
+
+async function saveExportDefault(decision) {
+  if (!state.settings || !state.authenticated || state.savingExportDefault ||
+      decision === (state.settings.exportPolicy?.default ?? "deny")) return;
+  state.savingExportDefault = true;
+  elements.exportPolicyStatus.textContent = "";
+  renderExportPolicySettings();
+  try {
+    const { settings } = await request("settings.export.default", { decision });
+    applySettings(settings);
+  } catch (error) {
+    elements.exportPolicyStatus.textContent = errorMessage(error);
+  } finally {
+    state.savingExportDefault = false;
+    renderExportPolicySettings();
+  }
+}
+
+async function saveExportDirectory(directory, policy) {
+  if (!state.settings || !state.authenticated || state.savingExportDirectories.has(directory)) return;
+  const directories = state.settings.exportPolicy?.directories ?? {};
+  const current = Object.hasOwn(directories, directory) ? directories[directory] : "inherit";
+  if (current === policy) return;
+  state.savingExportDirectories.add(directory);
+  elements.exportPolicyStatus.textContent = "";
+  renderExportPolicySettings();
+  try {
+    const { settings } = await request("settings.export.directory", { directory, policy });
+    applySettings(settings);
+  } catch (error) {
+    elements.exportPolicyStatus.textContent = errorMessage(error);
+  } finally {
+    state.savingExportDirectories.delete(directory);
+    renderExportPolicySettings();
+  }
+}
 
 // Appearance is stored only in the current browser; theme.js reads, writes and applies it. This item is hidden when it isn't loaded.
 function renderThemeChoice() {
@@ -2310,6 +2452,7 @@ async function loadSettingsCatalog(agent) {
 
 function renderSettingsDialog() {
   if (!elements.settingsDialog.open || !state.settings) return;
+  renderExportPolicySettings();
   const active = document.activeElement;
   const activeAgentId = active?.closest?.(".settings-agent-row")?.dataset.agentId;
   if (elements.settingsAgentList.contains(active) && settingsAgent(activeAgentId) &&

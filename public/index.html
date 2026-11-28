@@ -150,83 +150,94 @@
     </div>
 
     <dialog id="settings-dialog" class="settings-dialog">
-      <div class="settings-body">
+      <div class="settings-sticky-head">
         <div class="settings-heading">
           <h2 data-i18n="common.settings">设置</h2>
           <button id="settings-close-button" class="quiet small icon-button" type="button" aria-label="关闭" title="关闭" data-i18n-aria-label="common.close" data-i18n-title="common.close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg></button>
         </div>
-        <div id="theme-setting" class="theme-setting">
-          <div class="theme-text">
-            <span id="theme-label" class="theme-label" data-i18n="settings.appearance">外观</span>
-            <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
+        <nav class="settings-tabs">
+          <div id="settings-tabs" class="settings-tab-list" role="tablist" aria-label="设置分类" data-i18n-aria-label="settings.categories">
+            <button id="settings-tab-general" type="button" role="tab" data-settings-tab="general" aria-selected="true" aria-controls="settings-panel-general" data-i18n="settings.general">通用</button>
+            <button id="settings-tab-agents" type="button" role="tab" data-settings-tab="agents" aria-selected="false" aria-controls="settings-panel-agents" tabindex="-1" data-i18n="settings.agents">AI 成员</button>
+            <button id="settings-tab-export" type="button" role="tab" data-settings-tab="export" aria-selected="false" aria-controls="settings-panel-export" tabindex="-1" data-i18n="settings.export">对话导出</button>
           </div>
-          <div id="theme-options" class="theme-options" role="group" aria-labelledby="theme-label">
-            <button type="button" data-theme-choice="system" aria-pressed="false" aria-label="跟随系统" title="跟随系统" data-i18n-aria-label="settings.themeSystem" data-i18n-title="settings.themeSystem">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
-            </button>
-            <button type="button" data-theme-choice="light" aria-pressed="false" aria-label="浅色" title="浅色" data-i18n-aria-label="settings.themeLight" data-i18n-title="settings.themeLight">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.6"/><path d="M12 2.2v1.3M12 20.5v1.3M2.2 12h1.3M20.5 12h1.3M5.1 5.1l.9.9M18 18l.9.9M5.1 18.9l.9-.9M18 6l.9-.9"/></svg>
-            </button>
-            <button type="button" data-theme-choice="dark" aria-pressed="false" aria-label="深色" title="深色" data-i18n-aria-label="settings.themeDark" data-i18n-title="settings.themeDark">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.7a10 10 0 1 0 9.5 14 8 8 0 0 1-9.5-14z"/></svg>
-            </button>
+        </nav>
+      </div>
+      <div class="settings-body">
+        <section id="settings-panel-general" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-general">
+          <div id="theme-setting" class="theme-setting">
+            <div class="theme-text">
+              <span id="theme-label" class="theme-label" data-i18n="settings.appearance">外观</span>
+              <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
+            </div>
+            <div id="theme-options" class="theme-options" role="group" aria-labelledby="theme-label">
+              <button type="button" data-theme-choice="system" aria-pressed="false" aria-label="跟随系统" title="跟随系统" data-i18n-aria-label="settings.themeSystem" data-i18n-title="settings.themeSystem">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
+              </button>
+              <button type="button" data-theme-choice="light" aria-pressed="false" aria-label="浅色" title="浅色" data-i18n-aria-label="settings.themeLight" data-i18n-title="settings.themeLight">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.6"/><path d="M12 2.2v1.3M12 20.5v1.3M2.2 12h1.3M20.5 12h1.3M5.1 5.1l.9.9M18 18l.9.9M5.1 18.9l.9-.9M18 6l.9-.9"/></svg>
+              </button>
+              <button type="button" data-theme-choice="dark" aria-pressed="false" aria-label="深色" title="深色" data-i18n-aria-label="settings.themeDark" data-i18n-title="settings.themeDark">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.7a10 10 0 1 0 9.5 14 8 8 0 0 1-9.5-14z"/></svg>
+              </button>
+            </div>
           </div>
-        </div>
-        <div id="language-setting" class="theme-setting">
-          <div class="theme-text">
-            <span id="language-label" class="theme-label" data-i18n="settings.language">语言</span>
-            <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
+          <div id="language-setting" class="theme-setting">
+            <div class="theme-text">
+              <span id="language-label" class="theme-label" data-i18n="settings.language">语言</span>
+              <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
+            </div>
+            <div id="language-options" class="theme-options language-options" role="group" aria-labelledby="language-label">
+              <button type="button" data-language-choice="system" aria-pressed="false" aria-label="跟随浏览器" title="跟随浏览器" data-i18n-aria-label="settings.languageSystem" data-i18n-title="settings.languageSystem">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13.5 13.5 0 0 1 0 18 13.5 13.5 0 0 1 0-18z"/></svg>
+              </button>
+              <button type="button" data-language-choice="zh" lang="zh-CN" aria-pressed="false" aria-label="中文" title="中文">中</button>
+              <button type="button" data-language-choice="en" lang="en" aria-pressed="false" aria-label="English" title="English">EN</button>
+            </div>
           </div>
-          <div id="language-options" class="theme-options language-options" role="group" aria-labelledby="language-label">
-            <button type="button" data-language-choice="system" aria-pressed="false" aria-label="跟随浏览器" title="跟随浏览器" data-i18n-aria-label="settings.languageSystem" data-i18n-title="settings.languageSystem">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13.5 13.5 0 0 1 0 18 13.5 13.5 0 0 1 0-18z"/></svg>
-            </button>
-            <button type="button" data-language-choice="zh" lang="zh-CN" aria-pressed="false" aria-label="中文" title="中文">中</button>
-            <button type="button" data-language-choice="en" lang="en" aria-pressed="false" aria-label="English" title="English">EN</button>
+          <div id="timezone-setting" class="theme-setting">
+            <div class="theme-text">
+              <label id="timezone-label" class="theme-label" for="timezone-select" data-i18n="settings.timezone">显示时区</label>
+              <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
+            </div>
+            <select id="timezone-select" class="timezone-select" aria-labelledby="timezone-label">
+              <option value="device" data-i18n="settings.timezoneDevice">跟随设备</option>
+              <option value="Asia/Shanghai" data-i18n="settings.timezoneShanghai">上海</option>
+              <option value="Asia/Tokyo" data-i18n="settings.timezoneTokyo">东京</option>
+              <option value="Europe/London" data-i18n="settings.timezoneLondon">伦敦</option>
+              <option value="Europe/Paris" data-i18n="settings.timezoneParis">巴黎</option>
+              <option value="America/New_York" data-i18n="settings.timezoneNewYork">纽约</option>
+              <option value="America/Los_Angeles" data-i18n="settings.timezoneLosAngeles">洛杉矶</option>
+            </select>
           </div>
-        </div>
-        <div id="timezone-setting" class="theme-setting">
-          <div class="theme-text">
-            <label id="timezone-label" class="theme-label" for="timezone-select" data-i18n="settings.timezone">显示时区</label>
-            <p class="member-note" data-i18n="settings.browserOnly">只影响当前浏览器。</p>
-          </div>
-          <select id="timezone-select" class="timezone-select" aria-labelledby="timezone-label">
-            <option value="device" data-i18n="settings.timezoneDevice">跟随设备</option>
-            <option value="Asia/Shanghai" data-i18n="settings.timezoneShanghai">上海</option>
-            <option value="Asia/Tokyo" data-i18n="settings.timezoneTokyo">东京</option>
-            <option value="Europe/London" data-i18n="settings.timezoneLondon">伦敦</option>
-            <option value="Europe/Paris" data-i18n="settings.timezoneParis">巴黎</option>
-            <option value="America/New_York" data-i18n="settings.timezoneNewYork">纽约</option>
-            <option value="America/Los_Angeles" data-i18n="settings.timezoneLosAngeles">洛杉矶</option>
-          </select>
-        </div>
-        <form id="username-form" class="username-form">
-          <label for="username-input" data-i18n="settings.username">用户名</label>
-          <div class="username-row">
-            <input id="username-input" type="text" autocomplete="off" spellcheck="false">
-            <button id="username-save-button" class="quiet small icon-button" type="submit" aria-label="保存" title="保存" data-i18n-aria-label="common.save" data-i18n-title="common.save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg></button>
-          </div>
-          <p class="member-note" data-i18n="settings.usernameNote">只影响以后新开的群。英文字母和数字，1～16 位，不能与任一 AI 名字相同（不区分大小写）。</p>
-          <p id="username-status" class="form-status" aria-live="polite"></p>
-        </form>
-        <form id="collaboration-form" class="collaboration-form">
-          <div class="collaboration-heading">
-            <h3><label for="collaboration-input" data-i18n="settings.collaboration">群聊协作方式</label><button id="collaboration-info-button" type="button" class="field-info" popovertarget="info-collaboration" aria-label="关于群聊协作方式的说明" data-i18n-aria-label="settings.collaborationInfo">i</button></h3>
-            <button id="collaboration-save-button" class="quiet small icon-button" type="submit" aria-label="保存" title="保存" data-i18n-aria-label="common.save" data-i18n-title="common.save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg></button>
-          </div>
-          <div id="info-collaboration" class="field-info-popover" popover>
-            <p data-i18n="settings.collaborationInfo1">这段内容由 lanting 后端保存，所有群共用这一份。</p>
-            <p data-i18n="settings.collaborationInfo2">设置窗口打开时读取一次后端内容；要查看其他设备后来保存的内容，请关闭后重新打开。</p>
-            <p data-i18n="settings.collaborationInfo3">每个 AI 打开会话时，这段内容会接在 lanting 自带的群聊规则后面，作为系统提示词的一部分。</p>
-            <p data-i18n="settings.collaborationInfo4">lanting 会先加一个一级标题“User's collaboration rules”，再把内容原样放在下面，只去掉首尾空白。写普通文字就可以；要用 Markdown 分节时从 ## 开始。用 # 的话，这一节会和 lanting 自带规则的几节平级，AI 不一定能看出它也是你写的。</p>
-            <p data-i18n="settings.collaborationInfo5">已经开着的会话不受影响。之后什么时候带上新内容，分两种：Claude、Codex、Pi 在会话关闭后再次打开时带上；Grok、Cursor、Antigravity、Kimi、Kiro、OpenCode 只在新建会话时带上，已有群里的继续用旧内容。</p>
-            <p data-i18n="settings.collaborationInfo6">留空时只使用 lanting 自带的规则。</p>
-          </div>
-          <textarea id="collaboration-input" rows="6" maxlength="131072" spellcheck="false" placeholder="输入希望群里的 AI 始终遵循的协作方式……" data-i18n-placeholder="settings.collaborationPlaceholder"></textarea>
-          <p class="member-note" data-i18n="settings.collaborationNote">所有群共用；在 AI 下次打开会话时生效。</p>
-          <p id="collaboration-status" class="form-status" aria-live="polite"></p>
-        </form>
-        <section class="settings-agents" aria-labelledby="settings-agents-title">
+          <form id="username-form" class="username-form">
+            <label for="username-input" data-i18n="settings.username">用户名</label>
+            <div class="username-row">
+              <input id="username-input" type="text" autocomplete="off" spellcheck="false">
+              <button id="username-save-button" class="quiet small icon-button" type="submit" aria-label="保存" title="保存" data-i18n-aria-label="common.save" data-i18n-title="common.save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg></button>
+            </div>
+            <p class="member-note" data-i18n="settings.usernameNote">只影响以后新开的群。英文字母和数字，1～16 位，不能与任一 AI 名字相同（不区分大小写）。</p>
+            <p id="username-status" class="form-status" aria-live="polite"></p>
+          </form>
+          <form id="collaboration-form" class="collaboration-form">
+            <div class="collaboration-heading">
+              <h3><label for="collaboration-input" data-i18n="settings.collaboration">群聊协作方式</label><button id="collaboration-info-button" type="button" class="field-info" popovertarget="info-collaboration" aria-label="关于群聊协作方式的说明" data-i18n-aria-label="settings.collaborationInfo">i</button></h3>
+              <button id="collaboration-save-button" class="quiet small icon-button" type="submit" aria-label="保存" title="保存" data-i18n-aria-label="common.save" data-i18n-title="common.save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg></button>
+            </div>
+            <div id="info-collaboration" class="field-info-popover" popover>
+              <p data-i18n="settings.collaborationInfo1">这段内容由 lanting 后端保存，所有群共用这一份。</p>
+              <p data-i18n="settings.collaborationInfo2">设置窗口打开时读取一次后端内容；要查看其他设备后来保存的内容，请关闭后重新打开。</p>
+              <p data-i18n="settings.collaborationInfo3">每个 AI 打开会话时，这段内容会接在 lanting 自带的群聊规则后面，作为系统提示词的一部分。</p>
+              <p data-i18n="settings.collaborationInfo4">lanting 会先加一个一级标题“User's collaboration rules”，再把内容原样放在下面，只去掉首尾空白。写普通文字就可以；要用 Markdown 分节时从 ## 开始。用 # 的话，这一节会和 lanting 自带规则的几节平级，AI 不一定能看出它也是你写的。</p>
+              <p data-i18n="settings.collaborationInfo5">已经开着的会话不受影响。之后什么时候带上新内容，分两种：Claude、Codex、Pi 在会话关闭后再次打开时带上；Grok、Cursor、Antigravity、Kimi、Kiro、OpenCode 只在新建会话时带上，已有群里的继续用旧内容。</p>
+              <p data-i18n="settings.collaborationInfo6">留空时只使用 lanting 自带的规则。</p>
+            </div>
+            <textarea id="collaboration-input" rows="6" maxlength="131072" spellcheck="false" placeholder="输入希望群里的 AI 始终遵循的协作方式……" data-i18n-placeholder="settings.collaborationPlaceholder"></textarea>
+            <p class="member-note" data-i18n="settings.collaborationNote">所有群共用；在 AI 下次打开会话时生效。</p>
+            <p id="collaboration-status" class="form-status" aria-live="polite"></p>
+          </form>
+        </section>
+        <section id="settings-panel-agents" class="settings-agents" role="tabpanel" aria-labelledby="settings-tab-agents" hidden>
           <div class="settings-agents-heading">
             <h3 id="settings-agents-title" data-i18n="settings.agents">AI 成员</h3>
             <div class="settings-agent-actions" role="group" aria-label="AI 列表操作" data-i18n-aria-label="settings.agentActions">
@@ -240,6 +251,26 @@
           <p class="member-note" data-i18n="settings.kindNote">切换 CLI 会清空这个 AI 的默认设置。</p>
           <p class="member-note" data-i18n="settings.identityNote">群里的 AI 身份（名字、CLI、颜色）在建群时确定，之后修改设置不影响已有的群。</p>
           <p id="settings-status" class="form-status" aria-live="polite"></p>
+        </section>
+        <section id="settings-panel-export" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-export" hidden>
+          <div class="export-default-row">
+            <div class="export-policy-copy">
+              <h3 id="export-default-label" data-i18n="export.default">总默认</h3>
+              <p class="member-note" data-i18n="export.defaultNote">未单独设置的目录，以及以后新增的项目目录，都会跟随总默认。</p>
+            </div>
+            <div id="export-default-options" class="theme-options export-policy-options" role="group" aria-labelledby="export-default-label">
+              <button type="button" data-export-default="allow" aria-pressed="false" data-i18n="export.allow">允许</button>
+              <button type="button" data-export-default="deny" aria-pressed="true" data-i18n="export.deny">禁止</button>
+            </div>
+          </div>
+          <div class="export-directory-section">
+            <div class="export-policy-copy">
+              <h3 id="export-directories-label" data-i18n="export.directories">项目目录</h3>
+              <p class="member-note" data-i18n="export.directoriesNote">切换总默认时，已单独设为允许或禁止的目录保持不变。</p>
+            </div>
+            <div id="export-directory-list" class="export-directory-list" aria-labelledby="export-directories-label"></div>
+          </div>
+          <p id="export-policy-status" class="form-status" aria-live="polite"></p>
         </section>
       </div>
     </dialog>

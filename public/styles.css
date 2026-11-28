@@ -739,20 +739,119 @@ button.icon-button svg {
 
 .settings-body {
   padding: 1.1rem 1.25rem 1.25rem;
-  display: grid;
-  gap: 1.25rem;
   anchor-name: --settings-body;
+}
+
+.settings-panel {
+  display: grid;
+  min-width: 0;
+  gap: 1.25rem;
+}
+
+.settings-sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--settings-fill);
 }
 
 .settings-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 1.1rem 1.25rem 0.65rem;
 }
 
 .settings-heading h2 {
   margin: 0;
   font-size: 1.05rem;
+}
+
+.settings-tabs {
+  padding: 0 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-tab-list {
+  display: flex;
+  gap: 1.25rem;
+}
+
+.settings-tab-list button {
+  min-height: 38px;
+  margin-bottom: -1px;
+  padding: 0 0.15rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.settings-tab-list button:not([aria-selected="true"]):hover:not(:disabled) {
+  color: var(--text-mid);
+}
+
+.settings-tab-list button[aria-selected="true"] {
+  color: var(--theme);
+  box-shadow: inset 0 -2px var(--theme);
+}
+
+.export-default-row,
+.export-directory-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.export-default-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.export-default-row > .export-policy-copy {
+  flex: 1 1 12rem;
+}
+
+.export-policy-copy {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.export-policy-copy h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.export-directory-section,
+.export-directory-list {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.export-directory-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+
+.theme-options.export-policy-options {
+  width: auto;
+  max-width: 100%;
+}
+
+.theme-options.export-policy-options button {
+  flex: none;
+  padding: 0 0.65rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 
 .theme-setting {
@@ -1997,6 +2096,21 @@ button[aria-invalid="true"] {
 }
 
 @media (max-width: 800px) {
+  .export-default-row,
+  .export-directory-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .export-default-row > .export-policy-copy {
+    flex-basis: auto;
+  }
+
+  .export-policy-options {
+    align-self: flex-start;
+  }
+
   .send-hint {
     display: none;
   }

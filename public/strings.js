@@ -62,6 +62,25 @@ window.lantingStrings = {
   "composer.callPicks": { zh: "点名", en: "Who replies" },
   "composer.sendHint": { zh: "电脑可按 Ctrl / ⌘ + Enter 发送", en: "On a computer, press Ctrl / ⌘ + Enter to send" },
 
+  "settings.categories": { zh: "设置分类", en: "Settings categories" },
+  "settings.general": { zh: "通用", en: "General" },
+  "settings.export": { zh: "对话导出", en: "Conversation export" },
+  "export.default": { zh: "总默认", en: "Overall default" },
+  "export.defaultNote": {
+    zh: "未单独设置的目录，以及以后新增的项目目录，都会跟随总默认。",
+    en: "Directories without an explicit rule, including future project directories, follow this default.",
+  },
+  "export.directories": { zh: "项目目录", en: "Project directories" },
+  "export.directoriesNote": {
+    zh: "切换总默认时，已单独设为允许或禁止的目录保持不变。",
+    en: "Changing the default keeps each directory's explicit Allow or Deny rule.",
+  },
+  "export.noDirectories": { zh: "没有可用的项目目录。", en: "No project directories are available." },
+  "export.inherit": { zh: "跟随默认", en: "Follow default" },
+  "export.allow": { zh: "允许", en: "Allow" },
+  "export.deny": { zh: "禁止", en: "Deny" },
+  "export.directoryRule": { zh: "{directory} 的对话导出规则", en: "Conversation export rule for {directory}" },
+
   "settings.browserOnly": { zh: "只影响当前浏览器。", en: "Only affects this browser." },
   "settings.appearance": { zh: "外观", en: "Appearance" },
   "settings.themeSystem": { zh: "跟随系统", en: "Follow system" },
