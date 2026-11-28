@@ -13,6 +13,7 @@ import { GroupStore } from "../state/group-store.ts";
 import { SettingsStore } from "../state/settings-store.ts";
 import { ConnectionHub } from "./hub.ts";
 import { WebServer } from "./http-server.ts";
+import { ExportServer, resolveExportSocketPath } from "./export-server.ts";
 import { buildViewableRoots, ensurePreviewRoot } from "./viewable-roots.ts";
 
 const DEFAULT_PORT = "3010";
@@ -55,10 +56,23 @@ export async function main(): Promise<void> {
     uploads,
     allowedOrigins: readAllowedOrigins(process.env.ALLOWED_ORIGINS),
   });
+  const exportSocketPath = resolveExportSocketPath();
+  const exportServer = exportSocketPath === null ? null : new ExportServer({
+    socketPath: exportSocketPath,
+    store,
+    getPolicy: () => settings.get().exportPolicy,
+    uploads,
+  });
 
   try {
     const address = await server.listen(readPort(process.env.PORT ?? DEFAULT_PORT));
     console.log(`Listening on http://${address.host}:${address.port}/`);
+    if (exportServer) {
+      await exportServer.listen();
+      console.log(`Conversation export listening on Unix socket: ${exportSocketPath}`);
+    } else {
+      console.log("Conversation export disabled.");
+    }
     console.log(`Connected CLIs: ${agents.kinds.join(", ") || "none"}`);
     for (const adapter of adapters) adapter.start?.();
     runtime.startIdleSweeper();
@@ -66,9 +80,19 @@ export async function main(): Promise<void> {
     await waitForShutdownSignal();
   } finally {
     groups.stopTrashSweeper();
-    await server.close();
-    await runtime.shutdown();
-    await Promise.all(adapters.map((adapter) => adapter.close?.()));
+    try {
+      await exportServer?.close();
+    } finally {
+      try {
+        await server.close();
+      } finally {
+        try {
+          await runtime.shutdown();
+        } finally {
+          await Promise.all(adapters.map((adapter) => adapter.close?.()));
+        }
+      }
+    }
   }
 }
 
