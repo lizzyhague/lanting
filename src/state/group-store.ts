@@ -8,6 +8,7 @@ import type { AgentSettings } from "../agents/types.ts";
 import type { StoredAttachment } from "../attachments/prompt.ts";
 import type { DeliveryResult } from "../deliveries/prepare.ts";
 import { MAX_UPLOAD_BYTES } from "../attachments/types.ts";
+import { isExportOverride } from "../group/export-policy.ts";
 import type { Activity, AgentState, Group, ReplyStatus, Speaker, TranscriptEntry } from "../group/types.ts";
 import { isLocalText, type LocalText } from "../i18n/text.ts";
 import { AGENT_NAME_PATTERN } from "./settings-store.ts";
@@ -112,6 +113,7 @@ export class GroupStore {
       pinned: false,
       archived: false,
       usageAgent: null,
+      exportPolicy: "inherit",
       trashedAt: null,
       deletingAt: null,
     };
@@ -254,6 +256,8 @@ function parseGroup(value: unknown, id: string): Group {
   if (group.usageAgent !== undefined && group.usageAgent !== null && typeof group.usageAgent !== "string") {
     fail("invalid usageAgent");
   }
+  const exportPolicy = group.exportPolicy === undefined ? "inherit" : group.exportPolicy;
+  if (!isExportOverride(exportPolicy)) return fail("invalid exportPolicy");
   const updatedAt = group.updatedAt;
   return {
     id,
@@ -267,6 +271,7 @@ function parseGroup(value: unknown, id: string): Group {
     updatedAt,
     pinned: group.pinned === true,
     archived: group.archived === true,
+    exportPolicy,
     // Older groups missing the field are treated as off; so are members not in the group.
     usageAgent: typeof group.usageAgent === "string" && members.includes(group.usageAgent)
       ? group.usageAgent

@@ -1,4 +1,11 @@
 import type { LocalText } from "../i18n/text.ts";
+import {
+  isExportDecision,
+  isExportDirectoryName,
+  isExportOverride,
+  type ExportDecision,
+  type ExportOverride,
+} from "../group/export-policy.ts";
 import { AGENT_NAME_PATTERN, MAX_AGENTS, MAX_COLLABORATION_LENGTH } from "../state/settings-store.ts";
 
 export const MAX_BROWSER_MESSAGE_BYTES = 2_097_152;
@@ -39,6 +46,7 @@ export type BrowserRequest =
   | { type: "group.compact"; requestId: string; groupId: string; agents: string[] }
   | { type: "group.rename"; requestId: string; groupId: string; title: string }
   | { type: "group.pin"; requestId: string; groupId: string; pinned: boolean }
+  | { type: "group.export"; requestId: string; groupId: string; policy: ExportOverride }
   | { type: "group.usage"; requestId: string; groupId: string; agent: string | null }
   | { type: "group.usage.refresh"; requestId: string; groupId: string }
   | {
@@ -51,6 +59,8 @@ export type BrowserRequest =
   }
   | { type: "settings.username"; requestId: string; username: string }
   | { type: "settings.collaboration"; requestId: string; collaboration: string }
+  | { type: "settings.export.default"; requestId: string; decision: ExportDecision }
+  | { type: "settings.export.directory"; requestId: string; directory: string; policy: ExportOverride }
   | { type: "settings.agent.add"; requestId: string }
   | {
     type: "settings.agent.update";
@@ -214,6 +224,13 @@ export function parseBrowserRequest(source: string): BrowserRequest {
         groupId: requireUuid(value.groupId, "Group ID", requestId),
         pinned: value.pinned,
       };
+    case "group.export":
+      return {
+        type: "group.export",
+        requestId,
+        groupId: requireUuid(value.groupId, "Group ID", requestId),
+        policy: requireExportOverride(value.policy, requestId),
+      };
     case "group.usage":
       return {
         type: "group.usage",
@@ -250,6 +267,21 @@ export function parseBrowserRequest(source: string): BrowserRequest {
         );
       }
       return { type: "settings.collaboration", requestId, collaboration: value.collaboration };
+    case "settings.export.default":
+      if (!isExportDecision(value.decision)) {
+        throw new ProtocolError("invalid_field", "The export default must be allow or deny.", requestId);
+      }
+      return { type: "settings.export.default", requestId, decision: value.decision };
+    case "settings.export.directory":
+      if (!isExportDirectoryName(value.directory)) {
+        throw new ProtocolError("invalid_field", "The export directory is malformed.", requestId);
+      }
+      return {
+        type: "settings.export.directory",
+        requestId,
+        directory: value.directory,
+        policy: requireExportOverride(value.policy, requestId),
+      };
     case "settings.agent.add":
       return { type: "settings.agent.add", requestId };
     case "settings.agent.update": {
@@ -390,6 +422,13 @@ function requireAgentIdList(value: unknown, label: string, requestId: string): s
     throw new ProtocolError("invalid_field", `${label} is malformed.`, requestId);
   }
   return value.map((item) => requireUuid(item, label, requestId));
+}
+
+function requireExportOverride(value: unknown, requestId: string): ExportOverride {
+  if (!isExportOverride(value)) {
+    throw new ProtocolError("invalid_field", "The export policy must be inherit, allow or deny.", requestId);
+  }
+  return value;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

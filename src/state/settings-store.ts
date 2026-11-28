@@ -4,6 +4,7 @@ import path from "node:path";
 import { AGENT_KINDS, isAgentKind, type AgentKind } from "../agents/kinds.ts";
 import { isPaletteId, PALETTE, type PaletteId } from "../agents/palette.ts";
 import { DEFAULT_AGENT_SETTINGS, type AgentSettings } from "../agents/types.ts";
+import { defaultExportPolicy, isExportPolicy, type ExportPolicy } from "../group/export-policy.ts";
 import { englishText, localText, type LocalText } from "../i18n/text.ts";
 import { ensurePrivateDirectory, readJsonIfPresent, writeJsonAtomically } from "./atomic-json.ts";
 
@@ -35,6 +36,8 @@ export type Settings = {
   createMembers: string[] | null;
   /** The group owner's group chat collaboration rules, appended verbatim to each AI's system prompt; an empty string adds nothing. */
   collaboration: string;
+  /** Default export decision and explicit directory overrides, shared across devices. */
+  exportPolicy: ExportPolicy;
 };
 
 export type SettingsField = "username" | "collaboration" | "name" | "kind" | "color" | "defaults";
@@ -75,12 +78,19 @@ export class SettingsStore {
     await ensurePrivateDirectory(dataDirectory);
     const file = path.join(dataDirectory, "settings.json");
     const value = await readJsonIfPresent(file);
-    let settings = value === null
-      ? { username: DEFAULT_USERNAME, agents: [], initialized: false, createMembers: null, collaboration: "" }
+    let settings: Settings = value === null
+      ? {
+        username: DEFAULT_USERNAME,
+        agents: [],
+        initialized: false,
+        createMembers: null,
+        collaboration: "",
+        exportPolicy: defaultExportPolicy(),
+      }
       : parseSettingsFile(value);
 
     if (!settings.initialized) {
-      settings = initialSettings(settings.username, settings.collaboration, configured);
+      settings = initialSettings(settings.username, settings.collaboration, settings.exportPolicy, configured);
       await writeJsonAtomically(file, storedSettings(settings));
     }
     return new SettingsStore(file, settings);
@@ -106,7 +116,12 @@ export class SettingsStore {
   }
 }
 
-function initialSettings(username: string, collaboration: string, configured: readonly AgentKind[]): Settings {
+function initialSettings(
+  username: string,
+  collaboration: string,
+  exportPolicy: ExportPolicy,
+  configured: readonly AgentKind[],
+): Settings {
   const available = new Set(configured);
   const agents = AGENT_KINDS.filter((kind) => available.has(kind)).map((kind, index) => ({
     id: randomUUID(),
@@ -115,7 +130,7 @@ function initialSettings(username: string, collaboration: string, configured: re
     color: PALETTE[index]!.id,
     defaults: { ...DEFAULT_AGENT_SETTINGS },
   }));
-  const settings: Settings = { username, agents, initialized: true, createMembers: null, collaboration };
+  const settings: Settings = { username, agents, initialized: true, createMembers: null, collaboration, exportPolicy };
   validateSettings(settings);
   return settings;
 }
@@ -153,6 +168,7 @@ function validateSettings(value: unknown, previous?: Settings): asserts value is
   if (value.collaboration.length > MAX_COLLABORATION_LENGTH) {
     throw new SettingsError(localText("error.collaborationTooLong", { max: MAX_COLLABORATION_LENGTH }), "collaboration");
   }
+  if (!isExportPolicy(value.exportPolicy)) throw new SettingsError(localText("error.settingsMalformed"));
   if (value.agents.length > MAX_AGENTS) throw new SettingsError(localText("error.tooManyAgents", { max: MAX_AGENTS }));
 
   const previousById = new Map(previous?.agents.map((agent) => [agent.id, agent]) ?? []);
@@ -250,8 +266,8 @@ function parseSettingsFile(value: unknown): Settings {
   const root = value;
   if (root.version === 1) throw new Error("The settings file is from an old version (1) and must be cleared first.");
   if (root.version !== STORE_VERSION || !isObject(root.settings)) return fail("wrong format or version");
-  // Files written before this field existed lack it and are treated as empty.
-  const settings = { collaboration: "", ...root.settings };
+  // Files written before these fields existed use their initial defaults.
+  const settings = { collaboration: "", exportPolicy: defaultExportPolicy(), ...root.settings };
   try {
     validateSettings(settings);
     return exactSettings(settings);
@@ -279,6 +295,10 @@ function exactSettings(settings: Settings): Settings {
     initialized: settings.initialized,
     createMembers: settings.createMembers === null ? null : [...settings.createMembers],
     collaboration: settings.collaboration,
+    exportPolicy: {
+      default: settings.exportPolicy.default,
+      directories: { ...settings.exportPolicy.directories },
+    },
   };
 }
 

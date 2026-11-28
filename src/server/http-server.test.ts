@@ -14,6 +14,7 @@ import { FakeAdapter } from "../agents/fake-adapter.test-support.ts";
 import { PALETTE } from "../agents/palette.ts";
 import { AgentRegistry } from "../agents/registry.ts";
 import { GroupRuntime } from "../group/runtime.ts";
+import type { ExportOverride, ExportPolicy } from "../group/export-policy.ts";
 import { GroupService } from "../group/service.ts";
 import { GroupStore } from "../state/group-store.ts";
 import { SettingsStore } from "../state/settings-store.ts";
@@ -431,6 +432,20 @@ test("a browser can create a group, run a round, and answer an approval over the
     group: { pinned: boolean };
   };
   assert.equal(pinned.group.pinned, true);
+
+  const directoryExport = await call("settings.export.directory", { directory: "demo", policy: "allow" }) as {
+    settings: { exportPolicy: ExportPolicy };
+  };
+  assert.deepEqual(directoryExport.settings.exportPolicy, { default: "deny", directories: { demo: "allow" } });
+  const defaultExport = await call("settings.export.default", { decision: "allow" }) as {
+    settings: { exportPolicy: ExportPolicy };
+  };
+  assert.deepEqual(defaultExport.settings.exportPolicy, { default: "allow", directories: { demo: "allow" } });
+  const groupExport = await call("group.export", { groupId: group.id, policy: "deny" }) as {
+    group: { exportPolicy: ExportOverride };
+  };
+  assert.equal(groupExport.group.exportPolicy, "deny");
+  assert.equal((await callError("settings.export.directory", { directory: "missing", policy: "allow" })).code, "invalid_directory");
 
   const usage = await call("group.usage", { groupId: group.id, agent: "claude" }) as {
     group: { usageAgent: string | null };

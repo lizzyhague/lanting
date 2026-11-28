@@ -34,6 +34,7 @@ test("groups and transcripts preserve frozen member identity after reopening", a
   assert.equal(group.pinned, false);
   assert.equal(group.archived, false);
   assert.equal(group.usageAgent, null);
+  assert.equal(group.exportPolicy, "inherit");
   assert.deepEqual(group.members, ["claude", "codex"]);
   assert.deepEqual(group.agents, {
     claude: {
@@ -150,6 +151,31 @@ test("version 2 groups written before archiving default to active", async (t) =>
   saved.group.archived = "yes";
   await writeFile(groupFile, JSON.stringify(saved));
   await assert.rejects(GroupStore.open(directory), /invalid archived/u);
+});
+
+test("export policies default to inherit for old groups and explicit choices persist", async (t) => {
+  const directory = await scratch(t);
+  const store = await GroupStore.open(directory);
+  const group = await store.create(NEW_GROUP);
+  const file = path.join(directory, "groups", group.id, "group.json");
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  delete saved.group.exportPolicy;
+  const legacy = JSON.stringify(saved);
+  await writeFile(file, legacy);
+  assert.equal((await GroupStore.open(directory)).get(group.id)?.exportPolicy, "inherit");
+  assert.equal(await readFile(file, "utf8"), legacy);
+
+  for (const policy of ["allow", "deny", "inherit"] as const) {
+    await store.update(group.id, (next) => { next.exportPolicy = policy; });
+    assert.equal((await GroupStore.open(directory)).get(group.id)?.exportPolicy, policy);
+  }
+  for (const policy of [null, true, "invalid", {}]) {
+    saved.group.exportPolicy = policy;
+    const corrupt = JSON.stringify(saved);
+    await writeFile(file, corrupt);
+    await assert.rejects(GroupStore.open(directory), /invalid exportPolicy/u);
+    assert.equal(await readFile(file, "utf8"), corrupt);
+  }
 });
 
 test("usageAgent defaults to off, rejects bad types and drops non-members", async (t) => {

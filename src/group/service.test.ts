@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import type { AttachmentBinding, AttachmentLease } from "../attachments/types.ts
 import { GroupStore } from "../state/group-store.ts";
 import { SettingsError, SettingsStore } from "../state/settings-store.ts";
 import type { AgentFeatureId } from "../features/index.ts";
+import { canExportGroup, type ExportDecision, type ExportOverride } from "./export-policy.ts";
 import { GroupError, GroupRuntime, type DeliverReply } from "./runtime.ts";
 import { GroupService, type ServiceEvent } from "./service.ts";
 
@@ -370,6 +371,89 @@ test("pinning persists without changing recency and survives trash restore", asy
   await assert.rejects(service.setPinned(groupId, false), /trash/u);
   await service.restore([groupId]);
   assert.equal(service.groups().find((group) => group.id === groupId)?.pinned, true);
+});
+
+test("export defaults preserve explicit directory decisions and broadcast shared settings", async (t) => {
+  const { service, settings, store, events, directory, groupId } = await setup(t);
+  assert.deepEqual(service.settings().exportPolicy, { default: "deny", directories: {} });
+  assert.equal(service.snapshot(groupId).group.exportPolicy, "inherit");
+  await mkdir(path.join(directory, "projects", "other"));
+  await service.setExportDirectory("demo", "allow");
+  await service.setExportDirectory("other", "deny");
+  events.length = 0;
+  for (const decision of ["allow", "deny", "allow"] as const) {
+    const updated = await service.setExportDefault(decision);
+    assert.deepEqual(updated.exportPolicy, { default: decision, directories: { demo: "allow", other: "deny" } });
+    assert.deepEqual(settings.get().exportPolicy, updated.exportPolicy);
+    assert.equal(canExportGroup(updated.exportPolicy, store.get(groupId)!), true);
+    assert.deepEqual(events.at(-1), { scope: "global", payload: { type: "settings.updated", settings: updated } });
+  }
+  await service.setExportDirectory("demo", "inherit");
+  await service.setExportDefault("deny");
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), false);
+  assert.deepEqual((await SettingsStore.open(path.join(directory, "data"), [])).get().exportPolicy,
+    { default: "deny", directories: { other: "deny" } });
+});
+
+test("directory export rules require existing projects while inherit can remove stale rules", async (t) => {
+  const { service, settings, directory } = await setup(t);
+  const projectRoot = path.join(directory, "projects");
+  await writeFile(path.join(projectRoot, "file"), "not a directory");
+  await symlink(directory, path.join(projectRoot, "escape"));
+  for (const name of ["missing", "file", "escape", "..", ".hidden", "a/b", "a\\b", "a\0b", "x".repeat(256)]) {
+    await assert.rejects(service.setExportDirectory(name, "allow"), (error: unknown) => {
+      assert.ok(error instanceof GroupError);
+      assert.equal(error.code, "invalid_directory");
+      return true;
+    });
+  }
+  for (const name of ["__proto__", "constructor"]) {
+    await mkdir(path.join(projectRoot, name));
+    await service.setExportDirectory(name, "allow");
+    assert.equal(Object.hasOwn(settings.get().exportPolicy.directories, name), true);
+    assert.equal(settings.get().exportPolicy.directories[name], "allow");
+    await rm(path.join(projectRoot, name), { recursive: true });
+    await service.setExportDirectory(name, "inherit");
+    assert.equal(Object.hasOwn(settings.get().exportPolicy.directories, name), false);
+  }
+  await service.setExportDirectory("missing", "inherit");
+  await assert.rejects(service.setExportDirectory("../missing", "inherit"), /directory/u);
+  await assert.rejects(service.setExportDefault("inherit" as ExportDecision), SettingsError);
+  await assert.rejects(service.setExportDirectory("demo", "invalid" as ExportOverride), SettingsError);
+  assert.deepEqual(settings.get().exportPolicy, { default: "deny", directories: {} });
+});
+
+test("group export changes persist and broadcast without refreshing activity", async (t) => {
+  const { service, store, settings, events, groupId, directory } = await setup(t);
+  await store.update(groupId, (group) => { group.updatedAt = 1; });
+  events.length = 0;
+  const allowed = await service.setGroupExportPolicy(groupId, "allow");
+  assert.equal(allowed.exportPolicy, "allow");
+  assert.equal(allowed.updatedAt, 1);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), true);
+  assert.deepEqual(events, [{ scope: "global", payload: { type: "group.updated", group: allowed } }]);
+  assert.equal((await GroupStore.open(path.join(directory, "data"))).get(groupId)?.exportPolicy, "allow");
+  events.length = 0;
+  await service.setGroupExportPolicy(groupId, "allow");
+  assert.equal(events.length, 0);
+  await service.setExportDefault("allow");
+  const denied = await service.setGroupExportPolicy(groupId, "deny");
+  assert.equal(denied.updatedAt, 1);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), false);
+  const inherited = await service.setGroupExportPolicy(groupId, "inherit");
+  assert.equal(inherited.updatedAt, 1);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), true);
+  await assert.rejects(service.setGroupExportPolicy(groupId, "invalid" as ExportOverride), SettingsError);
+
+  await service.archive([groupId]);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), true);
+  await assert.rejects(service.setGroupExportPolicy(groupId, "deny"), /archived/u);
+  await service.trash([groupId]);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(groupId)!), false);
+  await service.restore([groupId]);
+  await service.unarchive([groupId]);
+  await service.trash([groupId]);
+  await assert.rejects(service.setGroupExportPolicy(groupId, "deny"), /trash/u);
 });
 
 test("a new group starts untitled and the first text line names it", async (t) => {

@@ -70,6 +70,7 @@ test("first open prefills configured kinds in fixed order and writes version 2 i
   assert.equal(settings.initialized, true);
   assert.equal(settings.username, "host");
   assert.equal(settings.createMembers, null);
+  assert.deepEqual(settings.exportPolicy, { default: "deny", directories: {} });
   assert.deepEqual(settings.agents.map(({ name, kind, color, defaults }) => ({ name, kind, color, defaults })), [
     { name: "claude", kind: "claude", color: "orange", defaults: DEFAULTS },
     { name: "grok", kind: "grok", color: "mint", defaults: DEFAULTS },
@@ -147,6 +148,7 @@ test("settings survive reopening and callers only receive copies", async (t) => 
     initialized: true,
     createMembers: ["a", "b"],
     collaboration: "  Keep the first round short.\n",
+    exportPolicy: { default: "deny", directories: {} },
   });
 });
 
@@ -157,6 +159,60 @@ test("a version 2 file written before collaboration existed opens with it empty"
     settings: { username: "lizzy", agents: [], initialized: true, createMembers: null },
   }));
   assert.equal((await SettingsStore.open(directory, [])).get().collaboration, "");
+});
+
+test("version 2 settings without export policy default to deny without rewriting the file", async (t) => {
+  const directory = await scratch(t);
+  const file = path.join(directory, "settings.json");
+  const source = JSON.stringify({ version: 2, settings: {
+    username: "host", agents: [], initialized: true, createMembers: null, collaboration: "rules",
+  } });
+  await writeFile(file, source);
+  const store = await SettingsStore.open(directory, []);
+  assert.deepEqual(store.get().exportPolicy, { default: "deny", directories: {} });
+  assert.equal(await readFile(file, "utf8"), source);
+});
+
+test("export policies survive reopening and returned directory rules are copies", async (t) => {
+  const { directory, store } = await populatedStore(t);
+  const policy = { default: "allow" as const, directories: JSON.parse('{"demo":"deny","__proto__":"allow"}') };
+  const saved = await store.update((settings) => { settings.exportPolicy = policy; });
+  saved.exportPolicy.directories.demo = "allow";
+  const snapshot = store.get();
+  snapshot.exportPolicy.default = "deny";
+  snapshot.exportPolicy.directories.__proto__ = "deny";
+  const expected = { default: "allow", directories: JSON.parse('{"demo":"deny","__proto__":"allow"}') };
+  assert.deepEqual(store.get().exportPolicy, expected);
+  assert.deepEqual((await SettingsStore.open(directory, [])).get().exportPolicy, expected);
+});
+
+test("malformed export settings are rejected without changing disk or memory", async (t) => {
+  const { directory, store } = await populatedStore(t);
+  const file = path.join(directory, "settings.json");
+  const source = await readFile(file, "utf8");
+  const before = store.get();
+  const invalid = [
+    null, [], {},
+    { default: "inherit", directories: {} },
+    { default: "allow", directories: null },
+    { default: "allow", directories: [] },
+    { default: "allow", directories: { demo: "inherit" } },
+    ...["", ".hidden", "a/b", "a\\b", "a\0b", "x".repeat(256)].map((name) => ({
+      default: "allow", directories: { [name]: "deny" },
+    })),
+  ];
+  for (const exportPolicy of invalid) {
+    await rejectsSettings(store.update((settings) => {
+      (settings as { exportPolicy: unknown }).exportPolicy = exportPolicy;
+    }), undefined, undefined);
+    assert.deepEqual(store.get(), before);
+    assert.equal(await readFile(file, "utf8"), source);
+    const corrupt = JSON.stringify({ version: 2, settings: { ...before, exportPolicy } });
+    await writeFile(file, corrupt);
+    await assert.rejects(SettingsStore.open(directory, []), /Settings file is corrupt/u);
+    assert.equal(await readFile(file, "utf8"), corrupt);
+    await writeFile(file, source);
+  }
 });
 
 test("collaboration must be a string within the length limit", async (t) => {
@@ -320,7 +376,7 @@ test("existing platform names remain readable and editable without being renamed
       agents: [agent("a", legacy === "agent" ? "lanting" : "alice", "claude", "orange")] };
     await writeFile(path.join(directory, "settings.json"), JSON.stringify({ version: 2, settings }));
     const store = await SettingsStore.open(directory, ["claude"]);
-    assert.deepEqual(store.get(), settings);
+    assert.deepEqual(store.get(), { ...settings, exportPolicy: { default: "deny", directories: {} } });
     await store.update((next) => { next.collaboration = "rules"; });
     const reopened = await SettingsStore.open(directory, ["claude"]);
     assert.equal(reopened.get().collaboration, "rules");

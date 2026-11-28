@@ -32,6 +32,12 @@ import {
 } from "../state/settings-store.ts";
 import { listDirectories, resolveDirectory } from "./directories.ts";
 import {
+  isExportDirectoryName,
+  isExportOverride,
+  type ExportDecision,
+  type ExportOverride,
+} from "./export-policy.ts";
+import {
   GroupError,
   type CompactionSnapshot,
   type GroupEvent,
@@ -75,6 +81,7 @@ export type GroupSummary = {
   archived: boolean;
   /** Which member the title bar's usage row shows; null means off. */
   usageAgent: string | null;
+  exportPolicy: ExportOverride;
   busy: boolean;
   /** Current busy phase and its member; agent is null right as a phase starts or during a handoff between members. */
   busyStatus: { kind: "speaking" | "compacting"; agent: string | null } | null;
@@ -233,6 +240,29 @@ export class GroupService {
   async setCollaboration(collaboration: string): Promise<PublicSettings> {
     await this.#settings.update((next) => {
       next.collaboration = collaboration;
+    });
+    return this.#emitSettings();
+  }
+
+  async setExportDefault(decision: ExportDecision): Promise<PublicSettings> {
+    await this.#settings.update((next) => {
+      next.exportPolicy.default = decision;
+    });
+    return this.#emitSettings();
+  }
+
+  async setExportDirectory(directory: string, policy: ExportOverride): Promise<PublicSettings> {
+    if (!isExportOverride(policy)) throw new SettingsError(localText("error.settingsMalformed"));
+    if (!isExportDirectoryName(directory) ||
+        (policy !== "inherit" && !await resolveDirectory(this.#projectRoot, directory))) {
+      throw new GroupError("invalid_directory", localText("error.invalidDirectory"));
+    }
+    await this.#settings.update((next) => {
+      if (policy === "inherit") {
+        delete next.exportPolicy.directories[directory];
+      } else {
+        next.exportPolicy.directories = { ...next.exportPolicy.directories, [directory]: policy };
+      }
     });
     return this.#emitSettings();
   }
@@ -484,6 +514,19 @@ export class GroupService {
     if (group.pinned === pinned) return this.#summary(group);
     const updated = await this.#store.update(groupId, (next) => {
       next.pinned = pinned;
+    });
+    const summary = this.#summary(updated);
+    this.#emit({ scope: "global", payload: { type: "group.updated", group: summary } });
+    return summary;
+  }
+
+  /** Export policy changes are configuration, so they don't refresh group activity. */
+  async setGroupExportPolicy(groupId: string, policy: ExportOverride): Promise<GroupSummary> {
+    const group = this.#requireActive(groupId);
+    if (!isExportOverride(policy)) throw new SettingsError(localText("error.settingsMalformed"));
+    if (group.exportPolicy === policy) return this.#summary(group);
+    const updated = await this.#store.update(groupId, (next) => {
+      next.exportPolicy = policy;
     });
     const summary = this.#summary(updated);
     this.#emit({ scope: "global", payload: { type: "group.updated", group: summary } });
@@ -1017,6 +1060,7 @@ export class GroupService {
       pinned: group.pinned,
       archived: group.archived,
       usageAgent: group.usageAgent,
+      exportPolicy: group.exportPolicy,
       busy: this.#runtime.isBusy(group.id),
       busyStatus: compaction
         ? { kind: "compacting", agent: compaction.current }

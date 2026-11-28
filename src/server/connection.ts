@@ -177,6 +177,11 @@ export class BrowserConnection implements EventSink {
         this.#respondOk(request.requestId, { group });
         return;
       }
+      case "group.export": {
+        const group = await groups.setGroupExportPolicy(request.groupId, request.policy);
+        this.#respondOk(request.requestId, { group });
+        return;
+      }
       case "group.usage": {
         const group = await groups.setUsageAgent(request.groupId, request.agent);
         this.#respondOk(request.requestId, { group });
@@ -203,6 +208,14 @@ export class BrowserConnection implements EventSink {
       }
       case "settings.collaboration": {
         this.#respondOk(request.requestId, { settings: await groups.setCollaboration(request.collaboration) });
+        return;
+      }
+      case "settings.export.default": {
+        this.#respondOk(request.requestId, { settings: await groups.setExportDefault(request.decision) });
+        return;
+      }
+      case "settings.export.directory": {
+        this.#respondOk(request.requestId, { settings: await groups.setExportDirectory(request.directory, request.policy) });
         return;
       }
       case "settings.agent.add": {

@@ -4,6 +4,7 @@ import type { AgentSettings } from "../agents/types.ts";
 import type { StoredAttachment } from "../attachments/prompt.ts";
 import type { DeliveryResult } from "../deliveries/prepare.ts";
 import type { LocalText } from "../i18n/text.ts";
+import type { ExportOverride } from "./export-policy.ts";
 
 export type AgentState = {
   /** CLI kind frozen when the group was created. */
@@ -44,6 +45,8 @@ export type Group = {
   archived: boolean;
   /** Which member the usage row under the title bar shows; null means off. */
   usageAgent: string | null;
+  /** Explicit export decision, or inherit the directory rule. */
+  exportPolicy: ExportOverride;
   /** When the group was moved to trash; null when it isn't in trash. The expiry time is derived from it and not stored separately. */
   trashedAt: string | null;
   /**
