@@ -175,13 +175,13 @@ test("version 2 settings without export policy default to deny without rewriting
 
 test("export policies survive reopening and returned directory rules are copies", async (t) => {
   const { directory, store } = await populatedStore(t);
-  const policy = { default: "allow" as const, directories: JSON.parse('{"demo":"deny","__proto__":"allow"}') };
+  const policy = { default: "allow" as const, directories: JSON.parse('{"demo":"deny","__proto__":"allow","beta/nested":"deny","gamma/nested":"allow"}') };
   const saved = await store.update((settings) => { settings.exportPolicy = policy; });
   saved.exportPolicy.directories.demo = "allow";
   const snapshot = store.get();
   snapshot.exportPolicy.default = "deny";
   snapshot.exportPolicy.directories.__proto__ = "deny";
-  const expected = { default: "allow", directories: JSON.parse('{"demo":"deny","__proto__":"allow"}') };
+  const expected = { default: "allow", directories: JSON.parse('{"demo":"deny","__proto__":"allow","beta/nested":"deny","gamma/nested":"allow"}') };
   assert.deepEqual(store.get().exportPolicy, expected);
   assert.deepEqual((await SettingsStore.open(directory, [])).get().exportPolicy, expected);
 });
@@ -197,7 +197,7 @@ test("malformed export settings are rejected without changing disk or memory", a
     { default: "allow", directories: null },
     { default: "allow", directories: [] },
     { default: "allow", directories: { demo: "inherit" } },
-    ...["", ".hidden", "a/b", "a\\b", "a\0b", "x".repeat(256)].map((name) => ({
+    ...["", ".hidden", "/a", "a/", "a//b", "a/../b", "a/.hidden", "a\\b", "a\0b", "x".repeat(256)].map((name) => ({
       default: "allow", directories: { [name]: "deny" },
     })),
   ];

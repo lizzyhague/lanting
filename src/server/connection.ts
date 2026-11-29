@@ -110,6 +110,7 @@ export class BrowserConnection implements EventSink {
         const directories = await groups.directories();
         this.#respondOk(request.requestId, {
           directories,
+          exportDirectories: await groups.exportDirectories(),
           groups: groups.groups(),
           settings: groups.settings(),
           agentKinds: groups.agentKinds(),

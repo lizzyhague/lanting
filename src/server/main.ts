@@ -59,6 +59,7 @@ export async function main(): Promise<void> {
   const exportSocketPath = resolveExportSocketPath();
   const exportServer = exportSocketPath === null ? null : new ExportServer({
     socketPath: exportSocketPath,
+    projectRoot: config.projectRoot,
     store,
     getPolicy: () => settings.get().exportPolicy,
     uploads,

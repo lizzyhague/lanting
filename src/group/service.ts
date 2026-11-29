@@ -30,8 +30,10 @@ import {
   type Settings,
   type SettingsStore,
 } from "../state/settings-store.ts";
-import { listDirectories, resolveDirectory } from "./directories.ts";
+import { listDirectories, listExportDirectories, resolveDirectory } from "./directories.ts";
 import {
+  canonicalProjectRoot,
+  exportDirectoryForGroup,
   isExportDirectoryName,
   isExportOverride,
   type ExportDecision,
@@ -63,6 +65,7 @@ export type GroupSummary = {
   title: string;
   /** Name of the working directory under the project root. */
   directory: string;
+  exportDirectory: string;
   members: string[];
   callOrder: string[];
   /** Primary color of each frozen tag. */
@@ -157,6 +160,7 @@ export type PublicGroupEvent =
 /** Group operations used by browser connections. Gathers storage, scheduling, approvals and the AI registry in one place. */
 export class GroupService {
   readonly #projectRoot: string;
+  readonly #canonicalProjectRoot: string;
   readonly #store: GroupStore;
   readonly #runtime: GroupRuntime;
   readonly #agents: AgentRegistry;
@@ -182,6 +186,7 @@ export class GroupService {
     uploads?: UploadClient | null;
   }) {
     this.#projectRoot = options.projectRoot;
+    this.#canonicalProjectRoot = canonicalProjectRoot(options.projectRoot);
     this.#store = options.store;
     this.#runtime = options.runtime;
     this.#agents = options.agents;
@@ -254,7 +259,7 @@ export class GroupService {
   async setExportDirectory(directory: string, policy: ExportOverride): Promise<PublicSettings> {
     if (!isExportOverride(policy)) throw new SettingsError(localText("error.settingsMalformed"));
     if (!isExportDirectoryName(directory) ||
-        (policy !== "inherit" && !await resolveDirectory(this.#projectRoot, directory))) {
+        (policy !== "inherit" && !(await this.exportDirectories()).includes(directory))) {
       throw new GroupError("invalid_directory", localText("error.invalidDirectory"));
     }
     await this.#settings.update((next) => {
@@ -265,6 +270,10 @@ export class GroupService {
       }
     });
     return this.#emitSettings();
+  }
+
+  exportDirectories(): Promise<string[]> {
+    return listExportDirectories(this.#canonicalProjectRoot);
   }
 
   /** Models and permissions this AI can choose on the settings page, looked up from the project root. */
@@ -1046,6 +1055,7 @@ export class GroupService {
       id: group.id,
       title: group.title,
       directory: path.basename(group.cwd),
+      exportDirectory: exportDirectoryForGroup(group.cwd, this.#canonicalProjectRoot),
       members: group.members,
       callOrder: group.callOrder,
       colors: Object.fromEntries(group.members.map((member) => [member, group.agents[member]!.color])),

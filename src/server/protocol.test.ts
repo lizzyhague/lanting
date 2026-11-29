@@ -181,6 +181,8 @@ test("parses all export policy requests and rejects malformed decisions and dire
   for (const policy of ["inherit", "allow", "deny"]) {
     const directory = { type: "settings.export.directory", requestId: "directory", directory: "demo", policy };
     assert.deepEqual(parseBrowserRequest(JSON.stringify(directory)), directory);
+    const nested = { ...directory, directory: "a/b" };
+    assert.deepEqual(parseBrowserRequest(JSON.stringify(nested)), nested);
     const group = { type: "group.export", requestId: "group", groupId, policy };
     assert.deepEqual(parseBrowserRequest(JSON.stringify(group)), group);
   }
@@ -190,7 +192,7 @@ test("parses all export policy requests and rejects malformed decisions and dire
     rejectsWith(JSON.stringify({ type: "group.export", requestId: "r", groupId, policy }), "invalid_field", "r");
   }
   rejectsWith(JSON.stringify({ type: "settings.export.default", requestId: "r", decision: "inherit" }), "invalid_field", "r");
-  for (const directory of [undefined, null, "", ".hidden", "a/b", "a\\b", "a\0b", "x".repeat(256)]) {
+  for (const directory of [undefined, null, "", ".hidden", "/a", "a/", "a//b", "a/../b", "a/.hidden", "a\\b", "a\0b", "x".repeat(256)]) {
     rejectsWith(JSON.stringify({ type: "settings.export.directory", requestId: "r", directory, policy: "inherit" }), "invalid_field", "r");
   }
   for (const id of [undefined, null, "not-a-uuid"]) {

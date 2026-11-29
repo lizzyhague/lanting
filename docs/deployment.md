@@ -123,6 +123,9 @@ precedence over its directory rule, which takes precedence over the overall defa
 overall default preserves explicit directory choices. Archived groups remain exportable when allowed;
 groups in trash or being permanently deleted are excluded.
 
+Directory rules use real paths relative to the project root: symbolic links to the same directory
+share one rule, and links to nested directories appear as paths such as `beta/nested`.
+
 The API provides:
 
 - `GET /v1/groups`: currently allowed groups and metadata, including the last chat message's sequence

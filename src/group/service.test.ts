@@ -423,6 +423,40 @@ test("directory export rules require existing projects while inherit can remove 
   assert.deepEqual(settings.get().exportPolicy, { default: "deny", directories: {} });
 });
 
+test("export settings and group summaries share real directory keys across aliases", async (t) => {
+  const { service, settings, store, directory, agentIds } = await setup(t);
+  const root = path.join(directory, "projects");
+  await mkdir(path.join(root, "beta/nested"), { recursive: true });
+  await mkdir(path.join(root, "gamma/nested"), { recursive: true });
+  await symlink(path.join(root, "demo"), path.join(root, "linked"));
+  await symlink(path.join(root, "beta/nested"), path.join(root, "deep"));
+  await symlink(path.join(root, "gamma/nested"), path.join(root, "other-deep"));
+  assert.deepEqual(await service.exportDirectories(), ["beta", "beta/nested", "demo", "gamma", "gamma/nested"]);
+  const linked = await service.create({ directory: "linked", members: [agentIds.claude], title: "" });
+  const deep = await service.create({ directory: "deep", members: [agentIds.claude], title: "" });
+  const other = await service.create({ directory: "other-deep", members: [agentIds.claude], title: "" });
+  assert.equal(linked.directory, "demo");
+  assert.equal(linked.exportDirectory, "demo");
+  assert.equal(deep.directory, "nested");
+  assert.equal(deep.exportDirectory, "beta/nested");
+  assert.equal(other.exportDirectory, "gamma/nested");
+  await service.setExportDefault("allow");
+  await service.setExportDirectory("beta/nested", "deny");
+  await service.setExportDirectory("gamma/nested", "allow");
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(deep.id)!, root), false);
+  assert.equal(canExportGroup(settings.get().exportPolicy, store.get(other.id)!, root), true);
+  for (const alias of ["linked", "deep", "other-deep"]) {
+    await assert.rejects(service.setExportDirectory(alias, "allow"), /directory/u);
+  }
+  await settings.update((next) => { next.exportPolicy.directories.linked = "deny"; });
+  await service.setExportDirectory("linked", "inherit");
+  assert.equal(Object.hasOwn(settings.get().exportPolicy.directories, "linked"), false);
+  await rm(path.join(root, "deep"));
+  await assert.rejects(service.setExportDirectory("beta/nested", "allow"), /directory/u);
+  await service.setExportDirectory("beta/nested", "inherit");
+  assert.equal(Object.hasOwn(settings.get().exportPolicy.directories, "beta/nested"), false);
+});
+
 test("group export changes persist and broadcast without refreshing activity", async (t) => {
   const { service, store, settings, events, groupId, directory } = await setup(t);
   await store.update(groupId, (group) => { group.updatedAt = 1; });

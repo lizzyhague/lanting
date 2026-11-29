@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest, type IncomingMessage, type IncomingHttpHeaders } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { SharedUploadError, type AttachmentBinding } from "../attachments/types.ts";
-import { defaultExportPolicy } from "../group/export-policy.ts";
+import { defaultExportPolicy, type ExportPolicy } from "../group/export-policy.ts";
 import { GroupStore, type NewGroup } from "../state/group-store.ts";
 import { ExportServer, resolveExportSocketPath, type ExportGroup, type ExportMessage, type ExportServerOptions } from "./export-server.ts";
 
@@ -288,6 +288,31 @@ test("group listing obeys all policy layers and includes archives while excludin
   assert.deepEqual(json<{ groups: ExportGroup[] }>(await f.get("/v1/groups")).groups.map((group) => group.id), [other.id]);
   f.policy.directories.demo = "allow";
   assert.equal(json<{ groups: ExportGroup[] }>(await f.get("/v1/groups")).groups.length, 3);
+});
+
+test("export routes use full real directory keys under a configured project root", async (t) => {
+  const directory = await scratch(t);
+  const projectRoot = path.join(directory, "projects");
+  await mkdir(projectRoot);
+  const root = await realpath(projectRoot);
+  const store = await GroupStore.open(path.join(directory, "data"));
+  const policy: ExportPolicy = { default: "allow", directories: { "beta/nested": "deny", "gamma/nested": "allow" } };
+  const socketPath = path.join(directory, "local", "export.sock");
+  const server = new ExportServer({ socketPath, projectRoot, store, getPolicy: () => policy });
+  t.after(() => server.close());
+  await server.listen();
+  const denied = await store.create({ ...NEW_GROUP, cwd: path.join(root, "beta/nested") });
+  const allowed = await store.create({ ...NEW_GROUP, cwd: path.join(root, "gamma/nested") });
+  await store.append(denied.id, { from: { role: "host" }, text: "file", attachments: [ATTACHMENT] });
+  const groups = json<{ groups: ExportGroup[] }>(await request(socketPath, "/v1/groups")).groups;
+  assert.deepEqual(groups.map((group) => [group.id, group.directory]), [[allowed.id, "gamma/nested"]]);
+  assert.equal((await request(socketPath, `/v1/groups/${denied.id}/messages`)).status, 403);
+  assert.equal((await request(socketPath, `/v1/groups/${denied.id}/attachments/${ATTACHMENT_ID}`)).status, 403);
+  const response = await request(socketPath, `/v1/groups/${allowed.id}/messages`);
+  assert.equal(json<{ group: ExportGroup }>(response).group.directory, "gamma/nested");
+  assert.equal(response.body.includes(root), false);
+  policy.directories["beta/nested"] = "allow";
+  assert.equal((await request(socketPath, `/v1/groups/${denied.id}/messages`)).status, 200);
 });
 
 test("message time and sequence ignore notices and metadata activity", async (t) => {

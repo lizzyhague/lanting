@@ -1,6 +1,8 @@
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
+import { isExportDirectoryName } from "./export-policy.ts";
+
 /** Working directories selectable when creating a group: non-hidden top-level folders under the project root, sorted by name. */
 export async function listDirectories(projectRoot: string): Promise<string[]> {
   const entries = await readdir(projectRoot, { withFileTypes: true });
@@ -28,9 +30,22 @@ export async function resolveDirectory(projectRoot: string, name: string): Promi
     const root = await realpath(projectRoot);
     const resolved = await realpath(path.join(root, name));
     const relative = path.relative(root, resolved);
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+    if (!isExportDirectoryName(relative.split(path.sep).join("/")) || path.isAbsolute(relative)) return null;
     return (await stat(resolved)).isDirectory() ? resolved : null;
   } catch {
     return null;
   }
+}
+
+/** Export rules use real paths relative to the root, merging aliases of the same directory. */
+export async function listExportDirectories(projectRoot: string): Promise<string[]> {
+  const root = await realpath(projectRoot);
+  const entries = await readdir(root, { withFileTypes: true });
+  const directories = new Set<string>();
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
+    const resolved = await resolveDirectory(root, entry.name);
+    if (resolved) directories.add(path.relative(root, resolved).split(path.sep).join("/"));
+  }
+  return [...directories].sort((a, b) => a.localeCompare(b));
 }

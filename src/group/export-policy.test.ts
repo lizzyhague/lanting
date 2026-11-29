@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
   canExportGroup,
   defaultExportPolicy,
+  exportDirectoryForGroup,
   isExportDirectoryName,
   resolveDirectoryExportPolicy,
   resolveGroupExportPolicy,
@@ -62,11 +66,31 @@ test("only own directory keys count, including names shared with object properti
   assert.equal(resolveDirectoryExportPolicy(policy, "inherited"), "deny");
 });
 
-test("directory rules accept top-level visible names only", () => {
-  for (const name of ["demo", "project space", "项目", "__proto__", "x".repeat(255)]) {
+test("directory rules accept visible relative paths only", () => {
+  for (const name of ["demo", "project space", "项目", "__proto__", "x".repeat(255), "a/b", "beta/nested"]) {
     assert.equal(isExportDirectoryName(name), true, name);
   }
-  for (const name of [undefined, null, 1, "", ".hidden", "..", "/work/demo", "a/b", "a\\b", "a\0b", "x".repeat(256)]) {
+  for (const name of [undefined, null, 1, "", ".hidden", "..", "/work/demo", "a/", "a//b", "a/.hidden", "a/../b",
+    "a\\b", "a\0b", "x".repeat(256), "a/".repeat(513) + "b"]) {
     assert.equal(isExportDirectoryName(name), false, String(name));
   }
+});
+
+test("nested directory policies remain distinct and project root aliases resolve consistently", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "lanting-export-policy-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = path.join(directory, "root");
+  await mkdir(root);
+  const alias = path.join(directory, "alias");
+  await symlink(root, alias);
+  const actualRoot = await realpath(root);
+  const policy: ExportPolicy = { default: "allow", directories: { "beta/nested": "deny", "gamma/nested": "allow", nested: "deny" } };
+  const group = { cwd: path.join(actualRoot, "beta/nested"), exportPolicy: "inherit" as const, trashedAt: null, deletingAt: null };
+  assert.equal(exportDirectoryForGroup(group.cwd, alias), "beta/nested");
+  assert.equal(canExportGroup(policy, group, alias), false);
+  assert.equal(canExportGroup(policy, { ...group, cwd: path.join(actualRoot, "gamma/nested") }, alias), true);
+  assert.equal(exportDirectoryForGroup(path.join(actualRoot, ".hidden/nested"), root), ".hidden/nested");
+  assert.equal(exportDirectoryForGroup(path.join(actualRoot, "beta/nested")), "nested");
+  assert.equal(exportDirectoryForGroup(path.join(directory, "outside/nested"), root), "nested");
+  assert.equal(exportDirectoryForGroup(path.join(directory, "missing/beta/nested"), path.join(directory, "missing")), "beta/nested");
 });

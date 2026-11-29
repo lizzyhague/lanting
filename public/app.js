@@ -209,6 +209,7 @@ const state = {
   /** Primary color table sent by the backend. */
   palette: [],
   directories: [],
+  exportDirectories: [],
   /** Group summaries, keyed by id. */
   groups: new Map(),
   /** AIs checked when creating a group. */
@@ -625,6 +626,7 @@ async function loadAppState() {
   state.agentKinds = data.agentKinds;
   state.palette = data.palette;
   state.directories = data.directories;
+  state.exportDirectories = data.exportDirectories ?? data.directories;
   state.groups = new Map(data.groups.map((group) => [group.id, group]));
   applySettings(data.settings);
   renderGroupList();
@@ -1777,7 +1779,7 @@ function renderPlusMenu() {
       renderPlusMenu();
     });
     back.classList.add("menu-back");
-    const inheritLabel = resolvedDirectoryExportPolicy(group.directory) === "allow"
+    const inheritLabel = resolvedDirectoryExportPolicy(group.exportDirectory ?? group.directory) === "allow"
       ? t("plus.exportInheritAllow") : t("plus.exportInheritDeny");
     const currentPolicy = group.exportPolicy ?? "inherit";
     const choices = [["inherit", inheritLabel], ["allow", t("export.allow")], ["deny", t("export.deny")]]
@@ -2230,13 +2232,13 @@ function renderExportPolicySettings() {
     button.disabled = state.savingExportDefault || !state.authenticated;
   }
   const list = elements.exportDirectoryList;
-  if (state.directories.length === 0) {
+  if (state.exportDirectories.length === 0) {
     const hint = statusLine(t("export.noDirectories"));
     list.replaceChildren(hint);
     return;
   }
   const existing = new Map([...list.children].map((row) => [row.dataset.exportDirectory, row]));
-  const rows = state.directories.map((directory) => {
+  const rows = state.exportDirectories.map((directory) => {
     const row = existing.get(directory) ?? exportDirectoryRow(directory);
     const selected = Object.hasOwn(policy.directories, directory) ? policy.directories[directory] : "inherit";
     const options = row.querySelector("[role=group]");

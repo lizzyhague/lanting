@@ -306,7 +306,10 @@ test("websocket requires login and answers connection.ready", async (t) => {
 });
 
 test("a browser can create a group, run a round, and answer an approval over the websocket", async (t) => {
-  const { base, port, claude } = await startServer(t);
+  const { base, port, claude, projectRoot } = await startServer(t);
+  await mkdir(path.join(projectRoot, "demo/nested"));
+  await symlink(path.join(projectRoot, "demo"), path.join(projectRoot, "linked"));
+  await symlink(path.join(projectRoot, "demo/nested"), path.join(projectRoot, "deep"));
   claude.script = () => [
     { type: "text", delta: "thinking" },
     { type: "ask", toolName: "Bash" },
@@ -346,6 +349,7 @@ test("a browser can create a group, run a round, and answer an approval over the
   await call("connection.ready");
   const state = await call("app.state") as {
     directories: string[];
+    exportDirectories: string[];
     settings: {
       username: string;
       agents: {
@@ -362,7 +366,8 @@ test("a browser can create a group, run a round, and answer an approval over the
     agentKinds: { kind: string; displayName: string; configured: boolean; features: string[] }[];
     palette: unknown;
   };
-  assert.deepEqual(state.directories, ["demo"]);
+  assert.deepEqual(state.directories, ["deep", "demo", "linked"]);
+  assert.deepEqual(state.exportDirectories, ["demo", "demo/nested"]);
   assert.deepEqual(state.agentKinds, [
     {
       kind: "claude",

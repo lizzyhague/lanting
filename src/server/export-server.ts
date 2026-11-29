@@ -9,7 +9,7 @@ import { groupAttachmentBinding } from "../attachments/binding.ts";
 import type { StoredAttachment } from "../attachments/prompt.ts";
 import type { SharedUploadClient } from "../attachments/shared-upload-client.ts";
 import { SharedUploadError } from "../attachments/types.ts";
-import { canExportGroup, resolveGroupExportPolicy, type ExportPolicy } from "../group/export-policy.ts";
+import { canExportGroup, canonicalProjectRoot, exportDirectoryForGroup, resolveGroupExportPolicy, type ExportPolicy } from "../group/export-policy.ts";
 import type { Group, Speaker, TranscriptEntry } from "../group/types.ts";
 import type { GroupStore } from "../state/group-store.ts";
 
@@ -33,6 +33,7 @@ export type ExportMessage = Pick<ExportableEntry, "seq" | "at" | "from" | "text"
 
 export type ExportServerOptions = {
   socketPath: string;
+  projectRoot?: string;
   store: Pick<GroupStore, "list" | "get" | "transcript">;
   getPolicy: () => ExportPolicy;
   uploads?: Pick<SharedUploadClient, "getContent">;
@@ -41,6 +42,7 @@ export type ExportServerOptions = {
 /** HTTP over a private Unix socket; export routes are never mounted on the browser server. */
 export class ExportServer {
   readonly #socketPath: string;
+  readonly #projectRoot: string | undefined;
   readonly #store: ExportServerOptions["store"];
   readonly #getPolicy: ExportServerOptions["getPolicy"];
   readonly #uploads: ExportServerOptions["uploads"];
@@ -52,6 +54,7 @@ export class ExportServer {
 
   constructor(options: ExportServerOptions) {
     this.#socketPath = path.resolve(options.socketPath);
+    this.#projectRoot = options.projectRoot === undefined ? undefined : canonicalProjectRoot(options.projectRoot);
     this.#store = options.store;
     this.#getPolicy = options.getPolicy;
     this.#uploads = options.uploads;
@@ -145,7 +148,7 @@ export class ExportServer {
     if (url.pathname === "/v1/groups") {
       requireMethod(request, response, ["GET"]);
       const policy = this.#getPolicy();
-      const groups = this.#store.list().filter((group) => canExportGroup(policy, group))
+      const groups = this.#store.list().filter((group) => canExportGroup(policy, group, this.#projectRoot))
         .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
         .map((group) => this.#metadata(group));
       sendJson(response, 200, { groups });
@@ -180,7 +183,7 @@ export class ExportServer {
     if (!group || group.trashedAt !== null || group.deletingAt !== null) {
       throw new ExportError(404, "group_not_found", "The group does not exist.");
     }
-    if (resolveGroupExportPolicy(this.#getPolicy(), group) !== "allow") {
+    if (resolveGroupExportPolicy(this.#getPolicy(), group, this.#projectRoot) !== "allow") {
       throw new ExportError(403, "export_forbidden", "Export is disabled for this group.");
     }
     return group;
@@ -191,7 +194,7 @@ export class ExportServer {
     return {
       id: group.id,
       title: group.title,
-      directory: path.basename(group.cwd),
+      directory: exportDirectoryForGroup(group.cwd, this.#projectRoot),
       username: group.username,
       members: group.members,
       archived: group.archived,

@@ -98,7 +98,7 @@ class FakeElement {
   get text() { return this.textContent + this.children.map((child) => child.text).join(""); }
 }
 
-function harness({ directories = ["one", "two", "three"], policy = { default: "deny", directories: {} } } = {}) {
+function harness({ directories = ["one", "two", "three"], exportDirectories = directories, policy = { default: "deny", directories: {} } } = {}) {
   lantingI18n.set("zh");
   const document = {
     activeElement: null,
@@ -130,7 +130,7 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
   elements.infoCollaboration.hidePopover = () => { elements.infoCollaboration.popoverOpen = false; };
   const state = {
     settings: { username: "host", collaboration: "saved rules", agents: [], createMembers: [], exportPolicy: policy },
-    settingsTab: "general", authenticated: true, directories,
+    settingsTab: "general", authenticated: true, directories, exportDirectories,
     savingExportDefault: false, savingExportDirectories: new Set(),
     settingsErrors: new Map(), settingsNameDrafts: new Map(), expandedSettingsAgents: new Set(), settingsCatalogs: new Map(),
     openColorAgentId: null, selectedAgentId: null, current: null,
@@ -153,7 +153,7 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     statusLine(text) { const node = document.createElement("p"); node.textContent = text; return node; },
     errorMessage: (error) => error.message,
     settingsAgentRow(agent) { const row = document.createElement("div"); row.dataset.agentId = agent.id; return row; },
-    request(type, payload) {
+    request(type, payload = {}) {
       requests.push({ type, payload: plain(payload) });
       const response = Promise.withResolvers();
       pending.push(response);
@@ -161,6 +161,7 @@ function harness({ directories = ["one", "two", "three"], policy = { default: "d
     },
   });
   vm.runInContext([
+    section("async function loadAppState(", "function applySettings("),
     section("function applySettings(", "function renderCreateForm("),
     section("/* ---------- Settings ---------- */", "// Appearance is stored only"),
     section("// Appearance is stored only", 'elements.usernameInput.addEventListener("input"'),
@@ -284,6 +285,32 @@ test("export settings list every current directory and distinguish inheritance f
   legacy.open();
   assert.equal(legacy.defaultButton("deny").getAttribute("aria-pressed"), "true");
   assert.equal(legacy.directoryButton("one", "inherit").getAttribute("aria-pressed"), "true");
+});
+
+test("export settings use canonical directories while group inheritance uses its separate export key", async () => {
+  const h = harness({ directories: ["deep", "linked", "one"], exportDirectories: ["beta/nested", "one"],
+    policy: { default: "allow", directories: { "beta/nested": "deny", nested: "allow" } } });
+  h.open();
+  assert.deepEqual(h.elements.exportDirectoryList.children.map((row) => row.dataset.exportDirectory), ["beta/nested", "one"]);
+  h.groupMenu({ directory: "nested", exportDirectory: "beta/nested" });
+  h.openExportMenu();
+  assert.equal(h.exportChoice("inherit").text, "跟随目录（当前禁止）");
+  h.directoryButton("beta/nested", "allow").emit("click");
+  assert.deepEqual(h.requests[0], { type: "settings.export.directory", payload: { directory: "beta/nested", policy: "allow" } });
+  await h.respond(h.settings({ default: "allow", directories: { "beta/nested": "allow" } }));
+  assert.equal(h.exportChoice("inherit").text, "跟随目录（当前允许）");
+});
+
+test("app state loads export directories independently and accepts older server responses", async () => {
+  for (const explicit of [true, false]) {
+    const h = harness();
+    const loading = h.context.loadAppState();
+    h.pending.shift().resolve({ agentKinds: [], palette: [], directories: ["linked", "one"], groups: [],
+      settings: h.state.settings, ...(explicit ? { exportDirectories: ["one"] } : {}) });
+    await loading;
+    assert.deepEqual(plain(h.state.directories), ["linked", "one"]);
+    assert.deepEqual(plain(h.state.exportDirectories), explicit ? ["one"] : ["linked", "one"]);
+  }
 });
 
 test("changing the export default saves once and keeps explicit directory rules", async () => {
