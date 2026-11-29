@@ -139,6 +139,11 @@ when nonempty, or `~/.local/share`. Set `LANTING_EXPORT_SOCKET=off` to disable t
 instances under one account need different socket paths, or export disabled on the additional
 instances. Restart after changing this environment variable.
 
+If the socket directory does not exist, lanting creates it with mode `0700`. An existing directory's
+permissions are left unchanged. It must be a real directory (not a symbolic link), owned by the
+current user, with no group or other permissions; otherwise lanting refuses to start. For a custom
+socket path, use a private subdirectory rather than a shared directory such as `/tmp` itself.
+
 ## 3. Run in the foreground once
 
 The application does not load `.env` itself. Export its values before an interactive test:

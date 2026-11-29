@@ -105,9 +105,9 @@ test("export socket and its directory are private and close is idempotent", asyn
   assert.equal((await f.get()).status, 200);
 });
 
-test("an existing directory is made private and close during startup leaves no socket", async (t) => {
+test("close during startup in an existing private directory leaves no socket", async (t) => {
   const directory = await scratch(t);
-  await chmod(directory, 0o755);
+  await chmod(directory, 0o700);
   const socketPath = path.join(directory, "export.sock");
   const store = await GroupStore.open(path.join(directory, "data"));
   const server = new ExportServer({ socketPath, store, getPolicy: defaultExportPolicy });
@@ -116,6 +116,85 @@ test("an existing directory is made private and close during startup leaves no s
   const closing = server.close();
   await Promise.all([starting, closing]);
   assert.equal((await lstat(directory)).mode & 0o777, 0o700);
+  await assert.rejects(lstat(socketPath), { code: "ENOENT" });
+});
+
+test("existing public directories are rejected without changing permissions or occupied paths", async (t) => {
+  for (const mode of [0o755, 0o750]) {
+    const directory = await scratch(t);
+    const store = await GroupStore.open(path.join(directory, "data"));
+    const socketPath = path.join(directory, "export.sock");
+    if (mode === 0o755) {
+      await writeFile(socketPath, "keep");
+    } else {
+      const child = spawn(process.execPath, ["-e", `
+        require("node:net").createServer().listen(process.argv[1], () => process.exit(0));
+      `, socketPath], { stdio: "ignore" });
+      t.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+      assert.deepEqual(await once(child, "exit"), [0, null]);
+    }
+    const before = await lstat(socketPath);
+    await chmod(directory, mode);
+    const server = new ExportServer({ socketPath, store, getPolicy: defaultExportPolicy });
+    t.after(() => server.close());
+    await assert.rejects(server.listen(), /must not grant group or other access/u);
+    await server.close();
+    assert.equal((await lstat(directory)).mode & 0o777, mode);
+    const after = await lstat(socketPath);
+    assert.equal(after.dev, before.dev);
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.mode, before.mode);
+    if (mode === 0o755) assert.equal(await readFile(socketPath, "utf8"), "keep");
+    else assert.equal(after.isSocket(), true);
+  }
+});
+
+test("new socket directories are private without changing existing ancestor permissions", async (t) => {
+  const directory = await scratch(t);
+  await chmod(directory, 0o755);
+  const socketPath = path.join(directory, "new", "local", "export.sock");
+  const store = await GroupStore.open(path.join(directory, "data"));
+  const server = new ExportServer({ socketPath, store, getPolicy: defaultExportPolicy });
+  t.after(() => server.close());
+  await server.listen();
+  assert.equal((await lstat(directory)).mode & 0o777, 0o755);
+  assert.equal((await lstat(path.join(directory, "new"))).mode & 0o777, 0o700);
+  assert.equal((await lstat(path.dirname(socketPath))).mode & 0o777, 0o700);
+  assert.equal((await request(socketPath)).status, 200);
+});
+
+test("socket directories reject files and symbolic links without changing their targets", async (t) => {
+  const directory = await scratch(t);
+  const store = await GroupStore.open(path.join(directory, "data"));
+  const target = path.join(directory, "target");
+  await writeFile(target, "keep");
+  await chmod(target, 0o640);
+  const link = path.join(directory, "link");
+  await symlink(path.join(directory, "data"), link);
+  const targetInfo = await lstat(path.join(directory, "data"));
+  for (const parent of [target, link]) {
+    const server = new ExportServer({ socketPath: path.join(parent, "export.sock"), store, getPolicy: defaultExportPolicy });
+    t.after(() => server.close());
+    await assert.rejects(server.listen(), /must be a real directory/u);
+    await server.close();
+  }
+  assert.equal(await readFile(target, "utf8"), "keep");
+  assert.equal((await lstat(target)).mode & 0o777, 0o640);
+  assert.equal((await lstat(link)).isSymbolicLink(), true);
+  assert.equal((await lstat(path.join(directory, "data"))).mode, targetInfo.mode);
+  await assert.rejects(lstat(path.join(directory, "data", "export.sock")), { code: "ENOENT" });
+});
+
+test("socket directories must belong to the effective user", { skip: !process.geteuid }, async (t) => {
+  const directory = await scratch(t);
+  const store = await GroupStore.open(path.join(directory, "data"));
+  const socketPath = path.join(directory, "export.sock");
+  const info = await lstat(directory);
+  const server = new ExportServer({ socketPath, store, getPolicy: defaultExportPolicy });
+  t.after(() => server.close());
+  t.mock.method(process as NodeJS.Process & { geteuid: () => number }, "geteuid", () => info.uid + 1);
+  await assert.rejects(server.listen(), /must be owned by the current user/u);
+  assert.equal((await lstat(directory)).mode, info.mode);
   await assert.rejects(lstat(socketPath), { code: "ENOENT" });
 });
 

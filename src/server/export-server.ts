@@ -85,8 +85,7 @@ export class ExportServer {
 
   async #listen(): Promise<void> {
     const directory = path.dirname(this.#socketPath);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await chmod(directory, 0o700);
+    await prepareSocketDirectory(directory);
     await removeStaleSocket(this.#socketPath);
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => {
@@ -311,6 +310,35 @@ function queryInteger(params: URLSearchParams, name: string, fallback: number, m
     throw new ExportError(400, "invalid_query", "The pagination parameters are invalid.");
   }
   return number;
+}
+
+async function prepareSocketDirectory(directory: string): Promise<void> {
+  let info = await lstat(directory).catch((error: unknown) => {
+    if (isErrno(error, "ENOENT")) return null;
+    throw error;
+  });
+  if (!info) {
+    await mkdir(path.dirname(directory), { recursive: true, mode: 0o700 });
+    // Create the final directory separately so EEXIST cannot authorize chmod on an existing directory.
+    let created = false;
+    try {
+      await mkdir(directory, { mode: 0o700 });
+      created = true;
+    } catch (error) {
+      if (!isErrno(error, "EEXIST")) throw error;
+    }
+    if (created) await chmod(directory, 0o700);
+    info = await lstat(directory);
+  }
+  if (!info.isDirectory()) {
+    throw new Error(`The export socket directory must be a real directory, not a file or symbolic link: ${directory}`);
+  }
+  if (process.geteuid && info.uid !== process.geteuid()) {
+    throw new Error(`The export socket directory must be owned by the current user: ${directory}`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`The export socket directory must not grant group or other access; use a private directory: ${directory}`);
+  }
 }
 
 async function removeStaleSocket(socketPath: string): Promise<void> {
