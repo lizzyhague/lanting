@@ -73,13 +73,13 @@ export class BrowserConnection implements EventSink {
     this.#send({ type: "event", event: event.payload });
   }
 
-  receiveText(source: string): void {
+  receiveText(source: string): boolean {
     let request: BrowserRequest;
     try {
       request = parseBrowserRequest(source);
     } catch (error) {
       this.#sendProtocolError(error);
-      return;
+      return false;
     }
 
     void this.#handle(request).catch((error: unknown) => {
@@ -96,11 +96,20 @@ export class BrowserConnection implements EventSink {
           : undefined;
       this.#respondError(request.requestId, code, message, text, details);
     });
+    return true;
   }
 
   async #handle(request: BrowserRequest): Promise<void> {
     const groups = this.#services.groups;
     switch (request.type) {
+      case "connection.ping": {
+        this.#respondOk(request.requestId, {});
+        return;
+      }
+      case "group.history": {
+        this.#respondOk(request.requestId, groups.history(request.groupId, request));
+        return;
+      }
       case "connection.ready": {
         this.#respondOk(request.requestId, {});
         this.#drainGlobalBuffered();

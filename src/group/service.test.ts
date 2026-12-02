@@ -1033,3 +1033,25 @@ test("proxy defaults persist and affect only newly created groups", async (t) =>
   assert.equal(service.settings().proxyAvailable, false);
   await assert.rejects(service.setProxy(agentIds.claude, true), /no proxy configured/);
 });
+
+
+test("snapshots page browser history while reply times and stored transcripts stay complete", async (t) => {
+  const { service, store, groupId } = await setup(t);
+  const reply = await store.append(groupId, { from: { role: "agent", agent: "claude" }, text: "reply", status: "interrupted" });
+  for (let i = 0; i < 84; i++) await store.append(groupId, { from: { role: "host" }, text: String(i) });
+  const snapshot = service.snapshot(groupId);
+  assert.equal(snapshot.transcript.length, 40);
+  assert.equal(snapshot.oldestSeq, 46);
+  assert.equal(snapshot.lastReplyAtByAgent.claude, reply.at);
+  const older = service.history(groupId, { beforeSeq: 46 });
+  assert.equal(older.oldestSeq, 6);
+  assert.equal(older.remainingCount, 5);
+  assert.deepEqual(service.history(groupId, { beforeSeq: 6 }).entries.map((e) => e.seq), [1, 2, 3, 4, 5]);
+  assert.equal(service.history(groupId, { beforeSeq: 1 }).entries.length, 0);
+  assert.equal(store.transcript(groupId).length, 85);
+  for (const beforeSeq of [0, 86, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => service.history(groupId, { beforeSeq }), { code: "invalid_history" });
+  }
+  await service.archive([groupId]);
+  assert.throws(() => service.history(groupId, { beforeSeq: 1 }), { code: "group_archived" });
+});

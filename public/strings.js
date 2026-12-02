@@ -4,6 +4,9 @@
  * that depends on a number is written as { one, other } and chosen by the count parameter.
  */
 window.lantingStrings = {
+  "history.loadEarlier": { zh: "加载更早消息（剩余 {count} 条）", en: "Load earlier messages ({count} remaining)" },
+  "history.loading": { zh: "正在加载……", en: "Loading…" },
+  "error.invalidHistory": { zh: "历史消息位置或页大小无效，请重新打开群聊。", en: "Invalid history position or page size. Reopen the group." },
   "common.wordmark": { zh: "兰亭", en: "Lanting" },
   "common.settings": { zh: "设置", en: "Settings" },
   "common.close": { zh: "关闭", en: "Close" },

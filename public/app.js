@@ -199,6 +199,14 @@ const state = {
   generation: 0,
   socket: null,
   authenticated: false,
+  hasAuthenticatedOnce: false,
+  connecting: false,
+  lastSessionRefreshAt: 0,
+  lastSocketActivityAt: 0,
+  foregroundProbe: null,
+  restoringGroup: null,
+  groupOpenNumber: 0,
+  historyRequestNumber: 0,
   reconnectAllowed: true,
   reconnectTimer: null,
   nextRequestId: 1,
@@ -331,6 +339,12 @@ if (typeof window.lantingClientMarkReady === "function") {
 void connect();
 
 async function connect(token) {
+  if (state.connecting && !token) return;
+  state.connecting = true;
+  state.restoringGroup = null;
+  state.foregroundProbe = null;
+  state.historyRequestNumber++;
+  if (state.current) state.current.loadingHistory = false;
   const generation = ++state.generation;
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = null;
@@ -347,40 +361,44 @@ async function connect(token) {
   setLoginStatus(t("login.connecting"), "progress");
   setConnectionStatus("connecting", "connection.connecting");
 
+  const skipAuth = state.hasAuthenticatedOnce && !token;
   try {
-    let response;
-    try {
-      response = token
-        ? await fetch("/auth/login", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ token }),
-          cache: "no-store",
-        })
-        : await fetch("/auth/session", { cache: "no-store" });
-    } catch {
-      throw new Error(t("login.noResponse"));
-    }
-    if (generation !== state.generation) return;
-    if (response.status === 401) {
-      state.reconnectAllowed = false;
-      elements.connectButton.disabled = false;
-      showLogin();
-      setLoginStatus(token ? t("login.tokenInvalid") : t("login.required"), token ? "error" : null);
-      return;
-    }
-    if (!response.ok) throw new Error(t("login.unavailable"));
-    elements.tokenInput.value = "";
-    const returnTo = new URLSearchParams(location.search).get("returnTo");
-    if (returnTo?.startsWith("/view?")) {
-      const target = new URL(returnTo, location.origin);
-      if (target.origin === location.origin && target.pathname === "/view") {
-        location.replace(target.href);
+    if (!skipAuth) {
+      let response;
+      try {
+        response = token
+          ? await fetch("/auth/login", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ token }),
+            cache: "no-store",
+          })
+          : await fetch("/auth/session", { cache: "no-store" });
+      } catch {
+        throw new Error(t("login.noResponse"));
+      }
+      if (generation !== state.generation) return;
+      if (response.status === 401) {
+        requireLogin(generation);
+        setLoginStatus(token ? t("login.tokenInvalid") : t("login.required"), token ? "error" : null);
         return;
+      }
+      if (!response.ok) throw new Error(t("login.unavailable"));
+      state.hasAuthenticatedOnce = true;
+      state.lastSessionRefreshAt = Date.now();
+      elements.tokenInput.value = "";
+      const returnTo = new URLSearchParams(location.search).get("returnTo");
+      if (returnTo?.startsWith("/view?")) {
+        const target = new URL(returnTo, location.origin);
+        if (target.origin === location.origin && target.pathname === "/view") {
+          location.replace(target.href);
+          return;
+        }
       }
     }
   } catch (error) {
     if (generation !== state.generation) return;
+    state.connecting = false;
     setLoginStatus(errorMessage(error), "error");
     elements.connectButton.disabled = false;
     setConnectionStatus("disconnected", "connection.disconnected");
@@ -391,6 +409,7 @@ async function connect(token) {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(`${protocol}//${location.host}/ws`);
   state.socket = socket;
+  let opened = false;
 
   socket.addEventListener("message", (event) => {
     if (generation === state.generation) handleSocketMessage(event.data);
@@ -398,27 +417,34 @@ async function connect(token) {
 
   socket.addEventListener("open", async () => {
     if (generation !== state.generation) return;
+    opened = true;
+    state.connecting = false;
     state.authenticated = true;
+    state.lastSocketActivityAt = Date.now();
+    void refreshSession(generation);
     setLoginStatus("");
     elements.connectButton.disabled = false;
     showApp();
     setConnectionStatus("connecting", "connection.restoring");
     try {
-      await loadAppState();
-      await request("connection.ready");
-      // After reconnecting, return to the previous group and fill in from the snapshot.
-      if (state.currentGroupId) {
-        // The group may have been archived or deleted while disconnected.
-        const group = state.groups.get(state.currentGroupId);
-        if (!group || group.archived || group.trashedAt) closeGroup();
-        else await openGroup(state.currentGroupId, { keepPane: true });
-      }
+      const metadata = loadAppState();
+      const groupId = state.currentGroupId;
+      const restore = groupId
+        ? openGroup(groupId, { keepPane: true, beforeApply: metadata, restoring: true })
+        : Promise.resolve();
+      const results = await Promise.allSettled([metadata, restore]);
       if (generation !== state.generation || socket.readyState !== WebSocket.OPEN) return;
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
       setConnectionStatus("connected", "connection.connected");
     } catch (error) {
       if (generation !== state.generation) return;
       setLoginStatus(errorMessage(error), "error");
       elements.connectButton.disabled = false;
+    } finally {
+      if (generation === state.generation && socket.readyState === WebSocket.OPEN) {
+        void request("connection.ready").catch(() => {});
+      }
     }
   });
 
@@ -429,15 +455,81 @@ async function connect(token) {
     }
   });
 
-  socket.addEventListener("close", () => {
+  socket.addEventListener("close", async () => {
     if (generation !== state.generation) return;
     state.socket = null;
+    state.connecting = false;
+    state.restoringGroup = null;
+    state.historyRequestNumber++;
+    if (state.current) state.current.loadingHistory = false;
     state.authenticated = false;
     rejectPending(new Error(t("connection.lost")));
     setConnectionStatus("disconnected", "connection.disconnected");
     renderComposer();
-    scheduleReconnect();
+    if (skipAuth && !opened) {
+      state.connecting = true;
+      try {
+        const response = await fetch("/auth/session", { cache: "no-store" });
+        if (generation !== state.generation) return;
+        if (response.status === 401) { requireLogin(generation); return; }
+        if (response.ok) state.lastSessionRefreshAt = Date.now();
+      } catch { /* A network failure keeps automatic recovery enabled. */ }
+      finally { if (generation === state.generation) state.connecting = false; }
+    }
+    if (generation === state.generation) scheduleReconnect();
   });
+}
+
+function requireLogin(generation) {
+  if (generation !== state.generation) return;
+  state.generation++;
+  state.reconnectAllowed = false;
+  state.hasAuthenticatedOnce = false;
+  state.connecting = false;
+  state.authenticated = false;
+  state.restoringGroup = null;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  const socket = state.socket;
+  state.socket = null;
+  rejectPending(new Error(t("login.required")));
+  socket?.close();
+  elements.connectButton.disabled = false;
+  showLogin();
+  setLoginStatus(t("login.required"));
+}
+
+async function refreshSession(generation) {
+  if (Date.now() - state.lastSessionRefreshAt < 6 * 60 * 60_000) return;
+  try {
+    const response = await fetch("/auth/session", { cache: "no-store" });
+    if (generation !== state.generation) return;
+    if (response.status === 401) requireLogin(generation);
+    else if (response.ok) state.lastSessionRefreshAt = Date.now();
+  } catch { /* Retry at the next successful connection. */ }
+}
+
+async function recoverForegroundConnection() {
+  if (!state.reconnectAllowed || state.connecting || state.foregroundProbe) return;
+  const socket = state.socket;
+  if (!socket || socket.readyState >= WebSocket.CLOSING) { void connect(); return; }
+  if (socket.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - state.lastSocketActivityAt >= 3_000) {
+    const generation = state.generation;
+    const probe = request("connection.ping", {}, 4_000);
+    state.foregroundProbe = probe;
+    try { await probe; }
+    catch {
+      if (generation === state.generation) void connect();
+      return;
+    } finally {
+      if (state.foregroundProbe === probe) state.foregroundProbe = null;
+    }
+    if (generation !== state.generation) return;
+  }
+  if (state.authenticated && state.current?.group.usageAgent) {
+    void request("group.usage.refresh", { groupId: state.current.group.id }).catch(() => {});
+  }
 }
 
 function scheduleReconnect() {
@@ -448,7 +540,7 @@ function scheduleReconnect() {
   }, RECONNECT_DELAY_MS);
 }
 
-function request(type, fields = {}) {
+function request(type, fields = {}, timeoutMs = REQUEST_TIMEOUT_MS, onResponse) {
   const socket = state.socket;
   if (!socket || socket.readyState !== WebSocket.OPEN) {
     return Promise.reject(new Error(t("request.notConnected")));
@@ -458,8 +550,8 @@ function request(type, fields = {}) {
     const timer = setTimeout(() => {
       state.pending.delete(requestId);
       reject(new Error(t("request.timeout")));
-    }, REQUEST_TIMEOUT_MS);
-    state.pending.set(requestId, { resolve, reject, timer });
+    }, timeoutMs);
+    state.pending.set(requestId, { resolve, reject, timer, onResponse });
     socket.send(JSON.stringify({ ...fields, type, requestId }));
   });
 }
@@ -473,6 +565,7 @@ function rejectPending(error) {
 }
 
 function handleSocketMessage(data) {
+  state.lastSocketActivityAt = Date.now();
   let message;
   try {
     message = JSON.parse(data);
@@ -485,6 +578,7 @@ function handleSocketMessage(data) {
     state.pending.delete(message.requestId);
     clearTimeout(entry.timer);
     if (message.ok) {
+      entry.onResponse?.();
       entry.resolve(message.data);
     } else {
       const error = new Error(localText(message.error?.text, message.error?.message ?? t("request.failed")));
@@ -504,6 +598,11 @@ function handleSocketMessage(data) {
 /* ---------- Events ---------- */
 
 function handleEvent(event) {
+  const restoring = state.restoringGroup;
+  if (restoring && (event.groupId === restoring.groupId || event.approval?.groupId === restoring.groupId)) {
+    restoring.events.push(event);
+    return;
+  }
   switch (event.type) {
     case "settings.updated":
       applySettings(event.settings);
@@ -570,7 +669,12 @@ function handleEvent(event) {
       renderLive();
       return;
     case "entry.appended":
+      if (current.transcript.some((entry) => entry.seq === event.entry.seq)) return;
       current.transcript.push(event.entry);
+      if (event.entry.from.role === "agent" && ["completed", "interrupted"].includes(event.entry.status)) {
+        current.lastReplyAtByAgent ??= {};
+        current.lastReplyAtByAgent[event.entry.from.agent] = event.entry.at;
+      }
       if (event.entry.from.role === "agent" && current.round) {
         current.round.speaking = null;
         current.round.text = "";
@@ -622,7 +726,9 @@ function handleEvent(event) {
 /* ---------- App state and group creation ---------- */
 
 async function loadAppState() {
+  const generation = state.generation;
   const data = await request("app.state");
+  if (generation !== state.generation) return;
   state.agentKinds = data.agentKinds;
   state.palette = data.palette;
   state.directories = data.directories;
@@ -1021,20 +1127,54 @@ function agentDot(agent, group = state.current?.group) {
 
 /* ---------- Opening a group ---------- */
 
-async function openGroup(groupId, { keepPane = false } = {}) {
+async function openGroup(groupId, { keepPane = false, beforeApply, restoring = false } = {}) {
+  const generation = state.generation;
+  const intent = ++state.groupOpenNumber;
+  const buffer = { groupId, events: [] };
+  state.restoringGroup = buffer;
+  state.historyRequestNumber++;
   const previous = state.currentGroupId;
+  const anchor = restoring && previous === groupId ? captureTimelineAnchor() : null;
   if (previous && previous !== groupId) {
     void request("group.unsubscribe", { groupId: previous }).catch(() => {});
   }
   state.openingGroupId = groupId;
   let snapshot;
   try {
-    snapshot = await request("group.subscribe", { groupId });
+    snapshot = await request("group.subscribe", { groupId }, REQUEST_TIMEOUT_MS, () => {
+      // Clear synchronously at the response boundary, before later frames are dispatched.
+      buffer.events = [];
+    });
+    await beforeApply;
+  } catch (error) {
+    if (generation === state.generation && intent === state.groupOpenNumber) {
+      if (state.restoringGroup === buffer) state.restoringGroup = null;
+      void request("group.unsubscribe", { groupId }).catch(() => {});
+      if (restoring) closeGroup();
+    }
+    throw error;
   } finally {
-    if (state.openingGroupId === groupId) state.openingGroupId = null;
+    if (intent === state.groupOpenNumber) {
+      if (state.openingGroupId === groupId) state.openingGroupId = null;
+    }
+  }
+  if (generation !== state.generation || intent !== state.groupOpenNumber) {
+    if (generation === state.generation && groupId !== state.currentGroupId && groupId !== state.openingGroupId) {
+      void request("group.unsubscribe", { groupId }).catch(() => {});
+    }
+    return;
+  }
+  if (restoring) {
+    const group = state.groups.get(groupId);
+    if (!group || group.archived || group.trashedAt || group.deleting) {
+      state.restoringGroup = null;
+      closeGroup();
+      return;
+    }
   }
   // Changing directory clears the current session; a late subscribe response must not reopen a group from the old directory.
   if (snapshot.group.directory !== elements.directorySelect.value) {
+    state.restoringGroup = null;
     void request("group.unsubscribe", { groupId }).catch(() => {});
     return;
   }
@@ -1043,6 +1183,11 @@ async function openGroup(groupId, { keepPane = false } = {}) {
   state.current = {
     group: snapshot.group,
     transcript: [...snapshot.transcript],
+    hasMore: Boolean(snapshot.hasMore),
+    remainingCount: snapshot.remainingCount ?? 0,
+    oldestSeq: snapshot.oldestSeq ?? snapshot.transcript[0]?.seq ?? null,
+    loadingHistory: false,
+    lastReplyAtByAgent: snapshot.lastReplyAtByAgent ?? {},
     round: snapshot.round,
     compaction: snapshot.compaction,
     approvals: new Map(snapshot.approvals.map((approval) => [approval.approvalId, withDeadline(approval)])),
@@ -1064,10 +1209,13 @@ async function openGroup(groupId, { keepPane = false } = {}) {
   renderGroupList();
   renderHeader();
   renderTimeline();
+  restoreTimelineAnchor(anchor);
   renderApprovals();
   renderCallPicks();
   renderComposer();
   resizeComposer();
+  if (state.restoringGroup === buffer) state.restoringGroup = null;
+  for (const event of buffer.events) handleEvent(event);
 }
 
 /** Opening a pinned group in another directory only syncs the directory box and list, without first closing the group being switched to. */
@@ -1089,6 +1237,10 @@ async function openListedGroup(group) {
 
 /** The current group was deleted: go back to the blank page. */
 function closeGroup() {
+  state.groupOpenNumber++;
+  state.historyRequestNumber++;
+  state.openingGroupId = null;
+  state.restoringGroup = null;
   if (!state.currentGroupId) return;
   void request("group.unsubscribe", { groupId: state.currentGroupId }).catch(() => {});
   state.currentGroupId = null;
@@ -1145,7 +1297,7 @@ function renderUsage() {
     elements.groupUsage.title = "";
     return;
   }
-  const texts = usageTexts(current.usage, lastReplyAt(current.transcript, agent));
+  const texts = usageTexts(current.usage, current.lastReplyAtByAgent?.[agent] ?? lastReplyAt(current.transcript, agent));
   elements.groupUsage.replaceChildren();
   texts.forEach((text, index) => {
     if (index > 0) {
@@ -1186,9 +1338,12 @@ async function setGroupExportPolicy(policy) {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden || !state.authenticated || !state.current?.group.usageAgent) return;
-  void request("group.usage.refresh", { groupId: state.current.group.id }).catch(() => {});
+  if (!document.hidden) void recoverForegroundConnection();
 });
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void recoverForegroundConnection();
+});
+window.addEventListener("online", () => { void recoverForegroundConnection(); });
 
 const mobileNavigationQuery = window.matchMedia("(max-width: 800px)");
 
@@ -1279,17 +1434,86 @@ syncSidebarState();
 
 /* ---------- Timeline ---------- */
 
+function captureTimelineAnchor() {
+  const timeline = elements.timeline;
+  if (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < STICK_TO_BOTTOM_PX) return null;
+  const top = timeline.getBoundingClientRect().top;
+  const entry = [...timeline.querySelectorAll("article[data-seq]")]
+    .find((item) => item.getBoundingClientRect().bottom > top);
+  return entry ? { seq: entry.dataset.seq, offset: entry.getBoundingClientRect().top - top } : null;
+}
+
+function restoreTimelineAnchor(anchor) {
+  if (!anchor) return;
+  const timeline = elements.timeline;
+  const entry = timeline.querySelector(`article[data-seq="${anchor.seq}"]`);
+  if (entry) timeline.scrollTop += entry.getBoundingClientRect().top - timeline.getBoundingClientRect().top - anchor.offset;
+}
+
 function renderTimeline() {
   const current = state.current;
   if (!current) return;
   const entries = document.createElement("div");
   entries.id = "timeline-entries";
+  renderHistoryButton(entries);
   for (const entry of current.transcript) entries.append(entryElement(entry));
   const live = document.createElement("div");
   live.id = "timeline-live";
   elements.timeline.replaceChildren(entries, live);
   renderLive();
   elements.timeline.scrollTop = elements.timeline.scrollHeight;
+}
+
+function renderHistoryButton(container = document.getElementById("timeline-entries")) {
+  if (!container) return;
+  container.querySelector(".load-more-history")?.remove();
+  const current = state.current;
+  if (!current?.hasMore) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "load-more-history";
+  button.disabled = current.loadingHistory;
+  button.textContent = t(current.loadingHistory ? "history.loading" : "history.loadEarlier", { count: current.remainingCount });
+  button.addEventListener("click", () => { void loadEarlierHistory(); });
+  container.prepend(button);
+}
+
+async function loadEarlierHistory() {
+  const current = state.current;
+  if (!current?.hasMore || current.loadingHistory) return;
+  const generation = state.generation;
+  const number = ++state.historyRequestNumber;
+  const beforeSeq = current.oldestSeq;
+  const valid = () => generation === state.generation && number === state.historyRequestNumber &&
+    state.current === current && current.oldestSeq === beforeSeq;
+  current.loadingHistory = true;
+  renderHistoryButton();
+  try {
+    const page = await request("group.history", { groupId: current.group.id, beforeSeq });
+    if (!valid()) return;
+    const seen = new Set(current.transcript.map((entry) => entry.seq));
+    const entries = page.entries.filter((entry) => entry.seq < beforeSeq && !seen.has(entry.seq));
+    const timeline = elements.timeline;
+    const height = timeline.scrollHeight;
+    const top = timeline.scrollTop;
+    current.transcript.unshift(...entries);
+    const container = document.getElementById("timeline-entries");
+    container.querySelector(".load-more-history")?.remove();
+    container.prepend(...entries.map(entryElement));
+    current.hasMore = page.hasMore;
+    current.remainingCount = page.remainingCount;
+    current.oldestSeq = page.oldestSeq;
+    current.loadingHistory = false;
+    renderHistoryButton();
+    timeline.scrollTop = top + timeline.scrollHeight - height;
+  } catch (error) {
+    if (valid()) showNotice(errorMessage(error), "error");
+  } finally {
+    if (generation === state.generation && state.current === current && number === state.historyRequestNumber) {
+      current.loadingHistory = false;
+      renderHistoryButton();
+    }
+  }
 }
 
 function appendEntry(entry) {
@@ -1300,6 +1524,7 @@ function appendEntry(entry) {
 
 function entryElement(entry) {
   const article = document.createElement("article");
+  article.dataset.seq = String(entry.seq);
   if (entry.from.role === "notice") {
     article.className = "timeline-notice";
     article.dataset.agent = entry.from.agent;

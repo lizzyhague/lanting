@@ -73,7 +73,10 @@ Edit `.env` and set at least the login token. The available environment variable
 | `AI_REMOTE_UPLOAD_SOCKET` | Unix socket for ai-remote-upload; defaults to `~/.local/share/ai-remote/upload.sock` |
 | `AI_REMOTE_UPLOAD_ROOT` | Storage directory for ai-remote-upload; used when deriving the default `blobs` directory passed to Antigravity (defaults to `${XDG_DATA_HOME:-~/.local/share}/ai-remote/uploads`) |
 | `LANTING_EXPORT_SOCKET` | Local read-only export socket; defaults to `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`; `off` disables the listener |
+| `WS_COMPRESSION` | WebSocket compression, enabled by default; `1`/`true`/`on` enables it and `0`/`false`/`off` disables it; other values prevent startup |
 | `ALLOWED_ORIGINS` | Additional allowed browser origins, separated by commas |
+
+Group views initially load the latest 40 entries, with a 512 KiB soft budget per history page. Earlier entries load on demand; a single oversized entry is kept whole. Full stored transcripts and exports are unaffected. Connections use 30-second heartbeat probes and tolerate three unanswered probes. Returning to the foreground probes stale connections and immediately reconnects when needed.
 
 `config.json` defines the project root and the path to each AI CLI:
 

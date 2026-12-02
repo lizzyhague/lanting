@@ -20,11 +20,11 @@ import { GroupStore } from "../state/group-store.ts";
 import { SettingsStore } from "../state/settings-store.ts";
 import { COOKIE_NAME } from "./auth.ts";
 import { ConnectionHub } from "./hub.ts";
-import { WebServer } from "./http-server.ts";
+import { WebServer, type WebServerOptions } from "./http-server.ts";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
 
-async function startServer(t: test.TestContext) {
+async function startServer(t: test.TestContext, options: Partial<WebServerOptions> = {}) {
   const webRoot = await mkdtemp(path.join(tmpdir(), "lanting-web-"));
   await writeFile(path.join(webRoot, "index.html"),
     '<!doctype html><html><head><script src="/app.js"></script></head><body>lanting</body></html>');
@@ -88,6 +88,7 @@ async function startServer(t: test.TestContext) {
     fileRoots: [await realpath(projectRoot)],
     webRoot,
     uploads,
+    ...options,
   });
   const { port } = await server.listen(0);
   t.after(async () => {
@@ -716,4 +717,84 @@ test("an unknown upload service endpoint is unavailable rather than an expired d
       assert.deepEqual(await response.json(), { error: { message: "The shared upload service is unavailable." } });
     }
   }
+});
+
+
+for (const wsCompression of [true, false]) {
+  test(`WebSocket compression ${wsCompression} negotiates and round trips large messages`, async (t) => {
+    const { base, port, hub } = await startServer(t, { wsCompression });
+    const cookie = cookieFrom(await login(base));
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+    t.after(() => socket.terminate());
+    await once(socket, "open");
+    assert.equal(socket.extensions.includes("permessage-deflate"), wsCompression);
+    const response = once(socket, "message");
+    socket.send(JSON.stringify({ type: "connection.ping", requestId: "ping" }));
+    assert.equal(JSON.parse(String((await response)[0])).ok, true);
+    // Releasing global events also checks compressed server-to-browser delivery.
+    const payload = { type: "large", text: "abc".repeat(10_000) };
+    hub.handle({ target: "global", payload });
+    const large = new Promise<string>((resolve) => socket.on("message", (data) => {
+      const message = JSON.parse(String(data));
+      if (message.type === "event") resolve(message.event.text);
+    }));
+    socket.send(JSON.stringify({ type: "connection.ready", requestId: "ready", padding: "x".repeat(5000) }));
+    assert.equal(await large, payload.text);
+  });
+}
+
+for (const reset of ["none", "invalid", "valid", "pong"] as const) {
+  test(`heartbeat tolerates three probes and resets only for valid traffic: ${reset}`, { timeout: 5000 }, async (t) => {
+    const { base, port } = await startServer(t, { heartbeatIntervalMs: 60, heartbeatMaxMissed: 3 });
+    const cookie = cookieFrom(await login(base));
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie }, autoPong: false });
+    t.after(() => socket.terminate());
+    let probes = 0;
+    socket.on("ping", () => {
+      probes++;
+      if (reset === "invalid") socket.send('{"type":"unknown","requestId":"bad"}');
+      if (probes === 3 && reset === "valid") socket.send('{"type":"connection.ping","requestId":"ok"}');
+      if (probes === 3 && reset === "pong") socket.pong();
+    });
+    await once(socket, "open");
+    await once(socket, "close");
+    assert.equal(probes, reset === "valid" || reset === "pong" ? 6 : 3);
+  });
+}
+
+test("connection.ping bypasses a pending app.state request", { timeout: 5000 }, async (t) => {
+  const { base, port, groups } = await startServer(t);
+  let release!: () => void;
+  groups.directories = () => new Promise<string[]>((resolve) => { release = () => resolve([]); });
+  const cookie = cookieFrom(await login(base));
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+  t.after(() => { release?.(); socket.terminate(); });
+  await once(socket, "open");
+  const reply = once(socket, "message");
+  socket.send(JSON.stringify({ type: "app.state", requestId: "slow" }));
+  socket.send(JSON.stringify({ type: "connection.ping", requestId: "fast" }));
+  assert.deepEqual(JSON.parse(String((await reply)[0])), { type: "response", requestId: "fast", ok: true, data: {} });
+  const state = once(socket, "message");
+  release();
+  assert.equal(JSON.parse(String((await state)[0])).requestId, "slow");
+});
+
+test("group.subscribe returns a recent page and group.history returns the preceding page", async (t) => {
+  const { base, port, groups, store, settings } = await startServer(t);
+  const group = await groups.create({ directory: "demo", members: [settings.get().agents[0]!.id], title: "" });
+  for (let i = 0; i < 45; i++) await store.append(group.id, { from: { role: "host" }, text: String(i) });
+  const cookie = cookieFrom(await login(base));
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  const response = once(socket, "message");
+  socket.send(JSON.stringify({ type: "group.subscribe", requestId: "sub", groupId: group.id }));
+  const latest = JSON.parse(String((await response)[0])).data;
+  assert.equal(latest.transcript.length, 40);
+  assert.equal(latest.oldestSeq, 6);
+  const older = once(socket, "message");
+  socket.send(JSON.stringify({ type: "group.history", requestId: "old", groupId: group.id, beforeSeq: 6 }));
+  const page = JSON.parse(String((await older)[0])).data;
+  assert.deepEqual(page.entries.map((item: { seq: number }) => item.seq), [1, 2, 3, 4, 5]);
+  assert.equal(page.hasMore, false);
 });

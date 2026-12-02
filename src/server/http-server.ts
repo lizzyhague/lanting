@@ -25,6 +25,8 @@ export type WebServerOptions = {
   /** Returns starting while startup recovery hasn't finished. */
   readyState?: () => "starting" | "ok";
   heartbeatIntervalMs?: number;
+  heartbeatMaxMissed?: number;
+  wsCompression?: boolean;
   allowedOrigins?: string[];
   webRoot?: string;
   /** ai-remote-upload client; without it uploads and delivery downloads return 503. */
@@ -77,6 +79,7 @@ export class WebServer {
   readonly #services: BrowserConnectionServices;
   readonly #readyState: () => "starting" | "ok";
   readonly #heartbeatIntervalMs: number;
+  readonly #heartbeatMaxMissed: number;
   readonly #allowedOrigins: ReadonlySet<string>;
   readonly #webRoot: string;
   readonly #webAssets: WebAssets;
@@ -93,6 +96,10 @@ export class WebServer {
     this.#fileRoots = options.fileRoots ?? [];
     this.#services = options.services;
     this.#readyState = options.readyState ?? (() => "ok");
+    this.#heartbeatMaxMissed = options.heartbeatMaxMissed ?? 3;
+    if (!Number.isSafeInteger(this.#heartbeatMaxMissed) || this.#heartbeatMaxMissed < 1) {
+      throw new Error("heartbeatMaxMissed must be a positive safe integer.");
+    }
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
     this.#allowedOrigins = new Set(options.allowedOrigins ?? []);
     this.#webRoot = options.webRoot ?? DEFAULT_WEB_ROOT;
@@ -109,7 +116,14 @@ export class WebServer {
     this.#webSockets = new WebSocketServer({
       noServer: true,
       maxPayload: MAX_BROWSER_MESSAGE_BYTES,
-      perMessageDeflate: false,
+      perMessageDeflate: options.wsCompression === false ? false : {
+        threshold: 1_024,
+        zlibDeflateOptions: { level: 3 },
+        zlibInflateOptions: { chunkSize: 10 * 1_024 },
+        clientNoContextTakeover: true,
+        serverNoContextTakeover: true,
+        concurrencyLimit: 10,
+      },
     });
 
     this.#http.on("upgrade", (request, socket, head) => {
@@ -455,16 +469,16 @@ export class WebServer {
     const connection = new BrowserConnection(socket, this.#services);
     this.#connections.set(webSocket, connection);
 
-    let responsive = true;
+    let missedPongs = 0;
     webSocket.on("pong", () => {
-      responsive = true;
+      missedPongs = 0;
     });
     const heartbeat = setInterval(() => {
-      if (!responsive) {
+      if (missedPongs >= this.#heartbeatMaxMissed) {
         webSocket.terminate();
         return;
       }
-      responsive = false;
+      missedPongs++;
       webSocket.ping();
     }, this.#heartbeatIntervalMs);
     heartbeat.unref();
@@ -474,7 +488,7 @@ export class WebServer {
         webSocket.close(1003, "Text messages only");
         return;
       }
-      connection.receiveText(rawDataToString(data));
+      if (connection.receiveText(rawDataToString(data))) missedPongs = 0;
     });
     // On protocol errors such as oversized frames or invalid UTF-8, ws closes the connection itself and then emits error;
     // an error with no listener would exit the whole process, so this only logs.

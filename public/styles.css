@@ -2698,3 +2698,15 @@ html.pull-refresh-enabled {
 }
 .proxy-choices label:has(input:disabled) { opacity: .5; }
 .proxy-setting > .member-note { grid-column: 2; }
+
+.load-more-history {
+  display: block;
+  margin: 0 auto 1rem;
+  padding: .5rem 1rem;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: .5rem;
+  cursor: pointer;
+}
+.load-more-history:disabled { opacity: .6; cursor: wait; }

@@ -59,7 +59,10 @@ chmod 600 .env config.json
 | `AI_REMOTE_UPLOAD_SOCKET` | ai-remote-upload 的 Unix socket，默认 `~/.local/share/ai-remote/upload.sock` |
 | `AI_REMOTE_UPLOAD_ROOT` | ai-remote-upload 的存储目录；用于推导默认传给 Antigravity 的 `blobs` 目录，默认 `${XDG_DATA_HOME:-~/.local/share}/ai-remote/uploads` |
 | `LANTING_EXPORT_SOCKET` | 本机对话只读导出 socket，默认 `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`；设为 `off` 关闭监听 |
+| `WS_COMPRESSION` | WebSocket 压缩，默认开启；`1`/`true`/`on` 开启，`0`/`false`/`off` 关闭；其他值会阻止启动 |
 | `ALLOWED_ORIGINS` | 额外允许的浏览器 Origin，逗号分隔 |
+
+群聊首屏加载最近 40 条记录，每页历史采用 512 KiB 软预算，单条超大记录仍完整保留；更早记录按需加载。完整存储记录和导出不受影响。连接每 30 秒探测一次，容忍连续三次探针未响应；切回前台时探测静默连接，并按需立即重连。
 
 `config.json` 提供项目根目录和各 AI 的 CLI 路径：
 

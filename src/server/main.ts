@@ -19,6 +19,7 @@ import { buildViewableRoots, ensurePreviewRoot } from "./viewable-roots.ts";
 const DEFAULT_PORT = "3010";
 
 export async function main(): Promise<void> {
+  const wsCompression = readWsCompression(process.env.WS_COMPRESSION);
   const token = process.env.ACCESS_TOKEN;
   if (!token || token.length < 32) throw new Error("Set ACCESS_TOKEN to at least 32 characters.");
 
@@ -50,6 +51,7 @@ export async function main(): Promise<void> {
       : { target: "group", groupId: event.groupId, payload: event.payload });
   });
   const server = new WebServer({
+    wsCompression,
     token,
     fileRoots,
     services: { hub, groups },
@@ -122,4 +124,13 @@ if (entryPoint && import.meta.url === pathToFileURL(entryPoint).href) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });
+}
+
+export function readWsCompression(source: string | undefined): boolean {
+  if (source === undefined) return true;
+  switch (source.trim().toLowerCase()) {
+    case "1": case "true": case "on": return true;
+    case "0": case "false": case "off": return false;
+    default: throw new Error("WS_COMPRESSION must be 1/true/on or 0/false/off.");
+  }
 }

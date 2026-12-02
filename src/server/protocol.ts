@@ -1,3 +1,4 @@
+import { MAX_HISTORY_PAGE_LIMIT } from "../group/history-page.ts";
 import type { LocalText } from "../i18n/text.ts";
 import {
   isExportDecision,
@@ -17,6 +18,8 @@ const MAX_SETTING_LENGTH = 200;
 const MAX_BATCH_GROUPS = 1_000;
 
 export type BrowserRequest =
+  | { type: "connection.ping"; requestId: string }
+  | { type: "group.history"; requestId: string; groupId: string; beforeSeq: number; limit?: number }
   | { type: "connection.ready"; requestId: string }
   | { type: "app.state"; requestId: string }
   | { type: "group.create"; requestId: string; directory: string; members: string[]; title: string }
@@ -132,6 +135,16 @@ export function parseBrowserRequest(source: string): BrowserRequest {
   }
 
   switch (value.type) {
+    case "group.history": {
+      if (!Number.isSafeInteger(value.beforeSeq) || Number(value.beforeSeq) < 1 ||
+          (value.limit !== undefined && (!Number.isSafeInteger(value.limit) || Number(value.limit) < 1 ||
+            Number(value.limit) > MAX_HISTORY_PAGE_LIMIT))) {
+        throw new ProtocolError("invalid_message", "Invalid history boundary or limit.", requestId);
+      }
+      return { type: value.type, requestId, groupId: requireUuid(value.groupId, "Group ID", requestId),
+        beforeSeq: value.beforeSeq as number, ...(value.limit === undefined ? {} : { limit: value.limit as number }) };
+    }
+    case "connection.ping":
     case "connection.ready":
     case "app.state":
       return { type: value.type, requestId };

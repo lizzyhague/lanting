@@ -47,6 +47,7 @@ import {
   type RoundSnapshot,
 } from "./runtime.ts";
 import type { Group, TranscriptEntry } from "./types.ts";
+import { historyPage, MAX_HISTORY_PAGE_LIMIT } from "./history-page.ts";
 import { usernameProblem } from "./username.ts";
 
 const MAX_TITLE_LENGTH = 100;
@@ -108,6 +109,10 @@ export type PublicEntry = Omit<TranscriptEntry, "attachments" | "deliveries"> & 
 export type GroupSnapshot = {
   group: GroupSummary;
   transcript: PublicEntry[];
+  hasMore: boolean;
+  remainingCount: number;
+  oldestSeq: number | null;
+  lastReplyAtByAgent: Record<string, string>;
   round: RoundSnapshot | null;
   compaction: CompactionSnapshot | null;
   approvals: PublicApproval[];
@@ -441,15 +446,35 @@ export class GroupService {
 
   snapshot(groupId: string): GroupSnapshot {
     const group = this.#requireActive(groupId);
+    const transcript = this.#store.transcript(groupId);
+    const { entries, ...page } = historyPage(transcript, transcript.length, publicEntry);
+    const lastReplyAtByAgent: Record<string, string> = Object.create(null);
+    for (const entry of transcript) {
+      if (entry.from.role === "agent" && (entry.status === "completed" || entry.status === "interrupted")) {
+        lastReplyAtByAgent[entry.from.agent] = entry.at;
+      }
+    }
     return {
       group: this.#summary(group),
-      transcript: this.#store.transcript(groupId).map(publicEntry),
+      transcript: entries,
+      ...page,
+      lastReplyAtByAgent,
       round: this.#runtime.round(groupId),
       compaction: this.#runtime.compaction(groupId),
       approvals: this.#runtime.approvals.pending(groupId)
         .map((approval) => publicApproval(approval, this.#attachmentRedactor(groupId))),
       usage: group.usageAgent ? this.#usage.get(usageKey(groupId, group.usageAgent)) ?? null : null,
     };
+  }
+
+  history(groupId: string, { beforeSeq, limit }: { beforeSeq: number; limit?: number }) {
+    this.#requireActive(groupId);
+    const transcript = this.#store.transcript(groupId);
+    if (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1 || beforeSeq > transcript.length ||
+        (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_HISTORY_PAGE_LIMIT))) {
+      throw new GroupError("invalid_history", localText("error.invalidHistory"));
+    }
+    return historyPage(transcript, beforeSeq - 1, publicEntry, limit);
   }
 
   /** Every call order change is saved to the backend so it carries over to other devices. */

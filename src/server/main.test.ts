@@ -9,6 +9,8 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { readWsCompression } from "./main.ts";
+
 async function launch(t: test.TestContext, mode: "default" | "off" | "occupied", environment: NodeJS.ProcessEnv = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "lanting-export-main-"));
   const projectRoot = path.join(directory, "projects");
@@ -102,4 +104,12 @@ test("web startup failure exits without leaving an export socket", { timeout: 10
   assert.deepEqual(await f.exited, { code: 1, signal: null });
   assert.match(f.output(), /PORT must be an integer/u);
   await assert.rejects(lstat(f.socketPath), { code: "ENOENT" });
+});
+
+
+test("WebSocket compression defaults on and accepts only explicit boolean values", () => {
+  assert.equal(readWsCompression(undefined), true);
+  for (const value of ["1", "true", "on", " TRUE "]) assert.equal(readWsCompression(value), true);
+  for (const value of ["0", "false", "off", " OFF "]) assert.equal(readWsCompression(value), false);
+  for (const value of ["", "yes", "2"]) assert.throws(() => readWsCompression(value), /WS_COMPRESSION/u);
 });

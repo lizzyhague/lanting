@@ -264,3 +264,15 @@ test("proxy choices require a boolean and a valid member id", () => {
   assert.deepEqual(parseBrowserRequest(JSON.stringify(request)), request);
   rejectsWith(JSON.stringify({ ...request, useProxy: "false" }), "invalid_field", "proxy");
 });
+
+
+test("parses connection.ping and validates history cursor and page limits", () => {
+  assert.deepEqual(parseBrowserRequest('{"type":"connection.ping","requestId":"p"}'), { type: "connection.ping", requestId: "p" });
+  const base = { type: "group.history", requestId: "h", groupId: AGENT_ID, beforeSeq: 41 };
+  assert.deepEqual(parseBrowserRequest(JSON.stringify(base)), base);
+  assert.deepEqual(parseBrowserRequest(JSON.stringify({ ...base, limit: 100 })), { ...base, limit: 100 });
+  for (const patch of [{ beforeSeq: 0 }, { beforeSeq: 1.2 }, { beforeSeq: "1" }, { beforeSeq: Number.MAX_SAFE_INTEGER + 1 },
+    { limit: 0 }, { limit: 101 }, { limit: null }, { limit: 1.2 }]) {
+    rejectsWith(JSON.stringify({ ...base, ...patch }), "invalid_message", "h");
+  }
+});
