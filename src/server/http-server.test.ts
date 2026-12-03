@@ -121,6 +121,51 @@ test("healthz reports readiness without login", async (t) => {
   assert.deepEqual(await response.json(), { status: "ok" });
 });
 
+test("static pages default to no embedding and accept only configured frame ancestors", async (t) => {
+  for (const frameAncestors of [undefined, [], ["https://SHELL.example.com:443", "https://shell.example.com", "http://localhost:8080"]]) {
+    const f = await startServer(t, frameAncestors ? { frameAncestors } : {});
+    const expected = frameAncestors?.length
+      ? "frame-ancestors https://shell.example.com http://localhost:8080"
+      : "frame-ancestors 'none'";
+    for (const method of ["GET", "HEAD"]) {
+      for (const resource of ["/", "/view", "/app.js"]) {
+        const response = await fetch(`${f.base}${resource}`, { method });
+        assert.equal(response.status, 200);
+        const directives = response.headers.get("content-security-policy")!.split("; ");
+        assert.ok(directives.includes(expected));
+        assert.ok(directives.includes("script-src 'self'"));
+        assert.ok(directives.includes("object-src 'none'"));
+      }
+    }
+    const note = path.join(f.projectRoot, "demo", "note.md");
+    await writeFile(note, "# Note");
+    const cookie = cookieFrom(await login(f.base));
+    const raw = await fetch(`${f.base}/raw?${new URLSearchParams({ path: note })}`, { headers: { cookie } });
+    assert.equal(raw.status, 200);
+    assert.equal(raw.headers.get("content-security-policy"), "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    if (frameAncestors?.length) {
+      const response = await fetch(`${f.base}/auth/login`, {
+        method: "POST", headers: { origin: "https://shell.example.com", "content-type": "application/json" },
+        body: JSON.stringify({ token: TOKEN }),
+      });
+      assert.equal(response.status, 403);
+      const socket = new WebSocket(`ws://127.0.0.1:${f.port}/ws`, {
+        headers: { cookie, origin: "https://shell.example.com" },
+      });
+      await assert.rejects(once(socket, "open"), /403/u);
+    }
+  }
+});
+
+test("WebServer validates frame ancestors before creating listeners", async (t) => {
+  const f = await startServer(t);
+  for (const origin of ["*", "https://*.example.com", "https://%2a.example.com", "https://shell.example.com/path", "https://shell.example.com;", "https://shell.example.com\r\nX-Test: injected"]) {
+    assert.throws(() => new WebServer({
+      token: TOKEN, services: { hub: f.hub, groups: f.groups }, frameAncestors: [origin],
+    }), /FRAME_ANCESTORS/u);
+  }
+});
+
 test("login issues a cookie that authenticates the session endpoint", async (t) => {
   const { base } = await startServer(t);
 
@@ -548,8 +593,8 @@ test("uploads require login and are streamed to the upload service with their ti
 
 const DOWNLOAD_ID = "11111111-1111-4111-8111-111111111111";
 
-async function deliveryFixture(t: test.TestContext, name = "中文.txt", expiresAtMs = Date.now() + 60_000) {
-  const f = await startServer(t);
+async function deliveryFixture(t: test.TestContext, name = "中文.txt", expiresAtMs = Date.now() + 60_000, options: Partial<WebServerOptions> = {}) {
+  const f = await startServer(t, options);
   const group = await f.groups.create({ directory: "demo", members: [f.settings.get().agents[0]!.id], title: "" });
   const binding = { caller: "lanting", projectId: "demo", sessionId: group.id } as const;
   await f.store.append(group.id, {
@@ -606,6 +651,15 @@ test("delivery downloads stream exact bytes with safe attachment headers and the
   assert.match(response.headers.get("content-security-policy") ?? "", /sandbox; default-src 'none'/);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), f.download.bytes);
   assert.deepEqual(f.download.calls, [{ binding: f.binding, id: DOWNLOAD_ID }]);
+});
+
+test("allowing a frame ancestor preserves delivery download sandbox headers", async (t) => {
+  const f = await deliveryFixture(t, "note.txt", Date.now() + 60_000, { frameAncestors: ["https://shell.example.com:9443"] });
+  for (const method of ["GET", "HEAD"]) {
+    const response = await fetch(f.url, { method, headers: { cookie: f.cookie } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-security-policy"), "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+  }
 });
 
 test("download filenames cannot inject headers and RFC 5987 characters are encoded", async (t) => {

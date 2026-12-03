@@ -9,7 +9,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { readWsCompression } from "./main.ts";
+import { readFrameAncestors, readWsCompression } from "./main.ts";
 
 async function launch(t: test.TestContext, mode: "default" | "off" | "occupied", environment: NodeJS.ProcessEnv = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "lanting-export-main-"));
@@ -106,10 +106,51 @@ test("web startup failure exits without leaving an export socket", { timeout: 10
   await assert.rejects(lstat(f.socketPath), { code: "ENOENT" });
 });
 
+test("main applies frame ancestors from the environment", { timeout: 10_000 }, async (t) => {
+  const f = await launch(t, "off", { FRAME_ANCESTORS: "https://shell.example.com:9443" });
+  await f.ready(/Conversation export disabled/u);
+  const response = await fetch(`http://127.0.0.1:${f.port}/`);
+  assert.equal(response.status, 200);
+  assert.ok(response.headers.get("content-security-policy")!.split("; ").includes("frame-ancestors https://shell.example.com:9443"));
+  f.child.kill("SIGTERM");
+  assert.deepEqual(await f.exited, { code: 0, signal: null });
+});
+
+test("invalid frame ancestors fail startup before web and export listeners open", { timeout: 10_000 }, async (t) => {
+  const f = await launch(t, "default", { FRAME_ANCESTORS: "https://*.example.com" });
+  assert.deepEqual(await f.exited, { code: 1, signal: null });
+  assert.match(f.output(), /FRAME_ANCESTORS/u);
+  await assert.rejects(lstat(f.socketPath), { code: "ENOENT" });
+  await assert.rejects(fetch(`http://127.0.0.1:${f.port}/healthz`));
+});
+
 
 test("WebSocket compression defaults on and accepts only explicit boolean values", () => {
   assert.equal(readWsCompression(undefined), true);
   for (const value of ["1", "true", "on", " TRUE "]) assert.equal(readWsCompression(value), true);
   for (const value of ["0", "false", "off", " OFF "]) assert.equal(readWsCompression(value), false);
   for (const value of ["", "yes", "2"]) assert.throws(() => readWsCompression(value), /WS_COMPRESSION/u);
+});
+
+test("frame ancestors default to none and normalize a comma-separated origin list", () => {
+  for (const source of [undefined, "", "   "]) assert.deepEqual(readFrameAncestors(source), []);
+  assert.deepEqual(readFrameAncestors("https://shell.example.com:9443"), ["https://shell.example.com:9443"]);
+  assert.deepEqual(readFrameAncestors("https://SHELL.example.com:443, http://localhost:8080,https://shell.example.com"), [
+    "https://shell.example.com", "http://localhost:8080",
+  ]);
+  assert.deepEqual(readFrameAncestors("https://[::1]:9443"), ["https://[::1]:9443"]);
+});
+
+test("frame ancestors reject broad sources, non-origins and policy injection", () => {
+  for (const source of [
+    "*", "https://*.example.com", "https://%2a.example.com", "'self'", "'none'", "https:",
+    "ftp://example.com", "//example.com", "null", "data:text/html,hello", "https://",
+    "https://shell.example.com/", "https://shell.example.com/path", "https://shell.example.com?x=1",
+    "https://shell.example.com#part", "https://user:pass@shell.example.com", "https://@shell.example.com",
+    "https://shell.example.com;script-src https://evil.example.com", "https://shell.example.com;",
+    "https://shell.example.com https://other.example.com", "https://shell.exa\nmple.com",
+    "https://shell.example.com\u0000", "https://shell.example.com\u001b",
+    "https://shell.example.com\\path", "https://shell.example.com:99999",
+    "https://shell.example.com,", ",https://shell.example.com", "https://shell.example.com,,https://other.example.com",
+  ]) assert.throws(() => readFrameAncestors(source), /FRAME_ANCESTORS/u, source);
 });

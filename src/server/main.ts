@@ -12,6 +12,7 @@ import { GroupService } from "../group/service.ts";
 import { GroupStore } from "../state/group-store.ts";
 import { SettingsStore } from "../state/settings-store.ts";
 import { ConnectionHub } from "./hub.ts";
+import { normalizeFrameAncestors } from "./frame-ancestors.ts";
 import { WebServer } from "./http-server.ts";
 import { ExportServer, resolveExportSocketPath } from "./export-server.ts";
 import { buildViewableRoots, ensurePreviewRoot } from "./viewable-roots.ts";
@@ -20,6 +21,7 @@ const DEFAULT_PORT = "3010";
 
 export async function main(): Promise<void> {
   const wsCompression = readWsCompression(process.env.WS_COMPRESSION);
+  const frameAncestors = readFrameAncestors(process.env.FRAME_ANCESTORS);
   const token = process.env.ACCESS_TOKEN;
   if (!token || token.length < 32) throw new Error("Set ACCESS_TOKEN to at least 32 characters.");
 
@@ -52,6 +54,7 @@ export async function main(): Promise<void> {
   });
   const server = new WebServer({
     wsCompression,
+    frameAncestors,
     token,
     fileRoots,
     services: { hub, groups },
@@ -97,6 +100,11 @@ export async function main(): Promise<void> {
       }
     }
   }
+}
+
+export function readFrameAncestors(source: string | undefined): string[] {
+  if (!source?.trim()) return [];
+  return normalizeFrameAncestors(source.split(",").map((entry) => entry.trim()));
 }
 
 function readPort(source: string): number {

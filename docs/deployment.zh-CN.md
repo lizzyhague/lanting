@@ -61,6 +61,12 @@ chmod 600 .env config.json
 | `LANTING_EXPORT_SOCKET` | 本机对话只读导出 socket，默认 `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`；设为 `off` 关闭监听 |
 | `WS_COMPRESSION` | WebSocket 压缩，默认开启；`1`/`true`/`on` 开启，`0`/`false`/`off` 关闭；其他值会阻止启动 |
 | `ALLOWED_ORIGINS` | 额外允许的浏览器 Origin，逗号分隔 |
+| `FRAME_ANCESTORS` | 允许嵌入 lanting 的精确 HTTP(S) 来源，逗号分隔；未设置或为空时禁止嵌入。不接受路径、凭据、通配符或 CSP 关键字。非法值阻止启动。修改后需重启服务。 |
+
+需要嵌入可信外壳时，在部署本地设置例如 `FRAME_ANCESTORS=https://shell.example.com:9443`。
+只填写来源，末尾也不带斜杠；多个来源用逗号分隔，分隔处可留空格。主机名和默认端口会规范化，重复来源会去重。
+这项设置仅改变静态页面 CSP 的 `frame-ancestors`；登录、API、WebSocket 的 Origin 校验与 `/raw`、`/deliveries/...` 沙箱保持原样。
+仅允许自己信任和控制的外壳来源，这些来源上的页面将能嵌入已登录界面。真实部署值不进 Git。
 
 群聊首屏加载最近 40 条记录，每页历史采用 512 KiB 软预算，单条超大记录仍完整保留；更早记录按需加载。完整存储记录和导出不受影响。连接每 30 秒探测一次，容忍连续三次探针未响应；切回前台时探测静默连接，并按需立即重连。
 

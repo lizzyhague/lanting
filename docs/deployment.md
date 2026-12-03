@@ -75,6 +75,9 @@ Edit `.env` and set at least the login token. The available environment variable
 | `LANTING_EXPORT_SOCKET` | Local read-only export socket; defaults to `${XDG_DATA_HOME:-~/.local/share}/ai-remote/lanting-export.sock`; `off` disables the listener |
 | `WS_COMPRESSION` | WebSocket compression, enabled by default; `1`/`true`/`on` enables it and `0`/`false`/`off` disables it; other values prevent startup |
 | `ALLOWED_ORIGINS` | Additional allowed browser origins, separated by commas |
+| `FRAME_ANCESTORS` | Exact HTTP(S) origins allowed to embed lanting, comma-separated; unset or empty forbids embedding. No paths, credentials, wildcards or CSP keywords. Invalid values stop startup. Restart after changing. |
+
+To embed lanting in a trusted shell, set a deployment-local value such as `FRAME_ANCESTORS=https://shell.example.com:9443`. Use origins only, without even a trailing slash; multiple origins may be separated by commas and surrounding spaces. Hosts and default ports are normalized and duplicates removed. This setting changes the static pages' CSP `frame-ancestors` directive only; login/API/WebSocket Origin checks and the `/raw` and `/deliveries/...` sandboxes remain unchanged. Only allow shell origins you control: pages served from those origins can frame the signed-in UI. Keep real deployment values out of Git.
 
 Group views initially load the latest 40 entries, with a 512 KiB soft budget per history page. Earlier entries load on demand; a single oversized entry is kept whole. Full stored transcripts and exports are unaffected. Connections use 30-second heartbeat probes and tolerate three unanswered probes. Returning to the foreground probes stale connections and immediately reconnects when needed.
 

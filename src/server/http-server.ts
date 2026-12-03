@@ -13,6 +13,7 @@ import { localText } from "../i18n/text.ts";
 import { CookieAuth, secretsEqual } from "./auth.ts";
 import { BrowserConnection, type BrowserConnectionServices, type BrowserSocket } from "./connection.ts";
 import { openViewableFile } from "./files.ts";
+import { normalizeFrameAncestors } from "./frame-ancestors.ts";
 import { MAX_BROWSER_MESSAGE_BYTES } from "./protocol.ts";
 import { WebAssets } from "./web-assets.ts";
 
@@ -28,6 +29,7 @@ export type WebServerOptions = {
   heartbeatMaxMissed?: number;
   wsCompression?: boolean;
   allowedOrigins?: string[];
+  frameAncestors?: readonly string[];
   webRoot?: string;
   /** ai-remote-upload client; without it uploads and delivery downloads return 503. */
   uploads?: Pick<SharedUploadClient, "upload" | "getContent">;
@@ -81,6 +83,7 @@ export class WebServer {
   readonly #heartbeatIntervalMs: number;
   readonly #heartbeatMaxMissed: number;
   readonly #allowedOrigins: ReadonlySet<string>;
+  readonly #frameAncestors: string;
   readonly #webRoot: string;
   readonly #webAssets: WebAssets;
   readonly #uploads: WebServerOptions["uploads"];
@@ -102,6 +105,8 @@ export class WebServer {
     }
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
     this.#allowedOrigins = new Set(options.allowedOrigins ?? []);
+    const frameAncestors = normalizeFrameAncestors(options.frameAncestors ?? []);
+    this.#frameAncestors = frameAncestors.length ? frameAncestors.join(" ") : "'none'";
     this.#webRoot = options.webRoot ?? DEFAULT_WEB_ROOT;
     this.#uploads = options.uploads;
     this.#webAssets = new WebAssets(this.#webRoot, Object.values(STATIC_FILES)
@@ -260,7 +265,7 @@ export class WebServer {
         "script-src 'self'",
         "object-src 'none'",
         "base-uri 'none'",
-        "frame-ancestors 'none'",
+        `frame-ancestors ${this.#frameAncestors}`,
       ].join("; "),
       "x-content-type-options": "nosniff",
     });
