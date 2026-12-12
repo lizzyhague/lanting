@@ -59,6 +59,14 @@ export class KapClient {
     if (result.status !== "running" && result.status !== "queued") throw new Error("Kimi did not accept the prompt.");
   }
 
+  usage(): Promise<unknown> {
+    return this.service.request("GET", "/api/v1/oauth/usage", undefined, AbortSignal.timeout(15_000));
+  }
+
+  compact(sessionId: string, signal: AbortSignal): Promise<unknown> {
+    return this.service.request("POST", `${sessionPath(sessionId)}:compact`, {}, signal);
+  }
+
   approve(sessionId: string, interactionId: string, decision: "approved" | "rejected" | "cancelled"): Promise<unknown> {
     return this.service.request("POST", `${sessionPath(sessionId)}/interactions/${segment(interactionId)}`, {
       kind: "approval", decision,

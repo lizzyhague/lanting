@@ -6,12 +6,16 @@ import test from "node:test";
 
 import { englishText, localText } from "../../i18n/text.ts";
 import type { AgentEvent, AgentSession, ApprovalAnswer, ApprovalAsk, SessionOptions } from "../types.ts";
-import { KIMI_PERMISSIONS, KimiAdapter, modelOptions } from "./adapter.ts";
+import { KIMI_PERMISSIONS, KimiAdapter, modelOptions, quotaParts } from "./adapter.ts";
 import { FAKE_KIMI } from "./fake-kimi.test-support.ts";
 import { LocalKimiService } from "./local-service.ts";
-import { toolActivity } from "./session.ts";
+import { KimiSession, toolActivity } from "./session.ts";
 
 const LOGIN_REQUIRED = localText("error.kimiLogin");
+const QUOTA = [
+  { kind: "quota", window: { minutes: 300 }, left: 75, resetsAt: "2030-01-01T12:00:00.000Z" },
+  { kind: "quota", window: { name: "Monthly" }, left: 87.5 },
+];
 
 type Approval = { ask: ApprovalAsk; signal: AbortSignal | undefined; resolve: (answer: ApprovalAnswer) => void };
 
@@ -67,7 +71,7 @@ test("catalog maps Kimi models and thinking levels without creating a session", 
   const { adapter, cwd } = await setup(t);
   assert.equal(adapter.kind, "kimi");
   assert.equal(adapter.closeAfterTurn, true);
-  assert.deepEqual(Object.keys(adapter.features), ["models", "permissions", "usage", "deleteSession"]);
+  assert.deepEqual(Object.keys(adapter.features), ["compact", "models", "permissions", "usage", "deleteSession"]);
   assert.deepEqual(await adapter.features.models!(cwd), [
     { id: "kimi-code/default", label: "K2.8 Preview", description: "", efforts: ["low", "high", "max"], defaultEffort: "max" },
     { id: "kimi-code/k3", label: "K3", description: "Kimi K3", efforts: ["low", "high"], defaultEffort: "high" },
@@ -121,7 +125,7 @@ test("drops thought chunks, streams text and tool activity, asks once, and recor
   }]);
   assert.equal(endOf(events).text, "approved");
   assert.deepEqual(await adapter.features.usage!({ nativeId: session.nativeId!, cwd, reason: "turn", session: async () => null }), [
-    { kind: "context", percent: 25 },
+    { kind: "context", percent: 25 }, ...QUOTA,
   ]);
 });
 
@@ -331,4 +335,110 @@ test("two groups racing to replace a crashed resident launch and reap a single r
   assert.equal(replacement.running, false);
   const pids = (await readFile(path.join(cwd, "starts"), "utf8")).trim().split("\n");
   for (const line of pids) assert.throws(() => process.kill(Number(line.split(" ")[1]), 0), { code: "ESRCH" });
+});
+
+function usage(adapter: KimiAdapter, cwd: string, nativeId: string, useProxy = false) {
+  return adapter.features.usage!({
+    nativeId, cwd, useProxy, reason: "view",
+    session: async () => { throw new Error("Quota queries must not open a chat session."); },
+  });
+}
+
+test("Kimi quota reports only usable allowance windows and validates reset times", () => {
+  const parse = (usages: unknown) => quotaParts({ kind: "ok", quota: { usages } });
+  assert.deepEqual(parse({ limit5h: { usedRatio: 1.2, resetAt: "invalid" }, monthCode: { usedRatio: 0 } }), [
+    { kind: "quota", window: { minutes: 300 }, left: 0 },
+  ]);
+  assert.deepEqual(parse({ limit5h: { usedRatio: "0" }, monthTotal: { usedRatio: -0.1, resetAt: "2030-01-01T20:00:00+08:00" } }), [
+    { kind: "quota", window: { name: "Monthly" }, left: 100, resetsAt: "2030-01-01T12:00:00.000Z" },
+  ]);
+  for (const data of [null, { kind: "error" }, { kind: "ok", quota: { usages: { limit5h: { usedRatio: NaN } } } }]) {
+    assert.deepEqual(quotaParts(data), [{ kind: "unavailable" }]);
+  }
+});
+
+test("concurrent reads share only the resident's quota and retain each session's context on failure", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const a = await adapter.startSession(options(cwd));
+  await drain(a, "hello");
+  await a.close();
+  const b = await adapter.startSession(options(cwd));
+  const [first, second] = await Promise.all([
+    usage(adapter, cwd, a.nativeId!), usage(adapter, cwd, b.nativeId!, true),
+  ]);
+  assert.deepEqual(first, [{ kind: "context", percent: 25 }, ...QUOTA]);
+  assert.deepEqual(second, [{ kind: "context", percent: null }, ...QUOTA]);
+  assert.equal(await readFile(path.join(cwd, "usage-requests"), "utf8"), "direct\n");
+  await writeFile(path.join(cwd, "usage-error"), "");
+  assert.deepEqual(await usage(adapter, cwd, a.nativeId!), [{ kind: "context", percent: 25 }, { kind: "unavailable" }]);
+  assert.deepEqual(await starts(cwd), ["direct"]);
+  await b.close();
+});
+
+test("quota queries use separate proxy routes without creating native sessions", async (t) => {
+  const { adapter, cwd } = await setup(t, { HTTPS_PROXY: "http://proxy.invalid" });
+  await Promise.all([usage(adapter, cwd, "a", true), usage(adapter, cwd, "b", false)]);
+  const queries = await readFile(path.join(cwd, "usage-requests"), "utf8");
+  assert.deepEqual(queries.trim().split("\n").sort(), ["direct", "proxy"]);
+  assert.deepEqual(JSON.parse(await readFile(path.join(cwd, "sessions.json"), "utf8")), {});
+});
+
+test("compaction waits for native completion, refreshes context and preserves the session", { timeout: 20_000 }, async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const original = await adapter.startSession(options(cwd));
+  const id = original.nativeId!;
+  const compact = adapter.features.compact!;
+  await assert.rejects(compact(original), /No messages to compact/u);
+  await drain(original, "hello");
+  await original.close();
+  const resumed = await adapter.resumeSession(id, options(cwd));
+  const pending = compact(resumed);
+  await assert.rejects(compact(resumed), /already compacting/u);
+  await assert.rejects(drain(resumed, "overlap"), /already compacting/u);
+  await pending;
+  await resumed.close();
+  assert.deepEqual(await usage(adapter, cwd, id), [{ kind: "context", percent: 10 }, ...QUOTA]);
+  const after = await adapter.resumeSession(id, options(cwd));
+  await drain(after, "early-compact");
+  await compact(after);
+  const state = JSON.parse(endOf(await drain(after, "state")).text);
+  assert.equal(state.session, id);
+  assert.deepEqual(state.prompts, ["hello", "early-compact", "state"]);
+  assert.deepEqual(await starts(cwd), ["direct"]);
+  await after.close();
+});
+
+test("compaction rejects error notices, failed items, disconnects and unconfirmed idle snapshots", { timeout: 20_000 }, async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const session = await adapter.startSession(options(cwd));
+  assert.ok(session instanceof KimiSession);
+  for (const [mode, expected] of [
+    ["error-compact", /Could not summarize/u],
+    ["failed-item", /did not complete/u],
+    ["no-start", /Timed out/u],
+    ["disconnect-compact", /disconnect/u],
+  ] as const) {
+    await drain(session, mode);
+    await assert.rejects(session.compact(mode === "no-start" ? 200 : 5000), expected);
+  }
+  await session.close();
+});
+
+test("compaction stays scoped to the group and closing a session releases a pending request", { timeout: 20_000 }, async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const a = await adapter.startSession(options(cwd));
+  const b = await adapter.startSession(options(cwd));
+  await drain(a, "hold-compact");
+  const rejected = assert.rejects(adapter.features.compact!(a), /closed during compaction/u);
+  const held = b.send("hold")[Symbol.asyncIterator]();
+  await held.next();
+  await assert.rejects(adapter.features.compact!(b), /previous round/u);
+  await b.interrupt();
+  assert.equal((await held.next()).value.outcome, "interrupted");
+  await drain(b, "other group");
+  await adapter.features.compact!(b);
+  await a.close();
+  await rejected;
+  assert.deepEqual(await usage(adapter, cwd, a.nativeId!), [{ kind: "context", percent: 25 }, ...QUOTA]);
+  await b.close();
 });

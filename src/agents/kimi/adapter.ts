@@ -13,7 +13,7 @@ import {
   type SessionOptions,
 } from "../types.ts";
 import { KapClient, type KapModel } from "./kap-client.ts";
-import { KapError, LocalKimiService } from "./local-service.ts";
+import { isRecord, KapError, LocalKimiService } from "./local-service.ts";
 import { writeProfile } from "./profile.ts";
 import { KimiSession, loginRequired } from "./session.ts";
 
@@ -36,6 +36,7 @@ export const KIMI_PERMISSIONS: readonly PermissionOption[] = [
 type Resident = {
   client: KapClient;
   profiles: Map<string, Set<string>>;
+  quota?: Promise<UsagePart[]>;
 };
 
 export class KimiAdapter implements AgentAdapter {
@@ -50,12 +51,20 @@ export class KimiAdapter implements AgentAdapter {
   #creating = Promise.resolve();
 
   readonly features: AgentFeatures = {
+    compact: async (session) => {
+      if (!(session instanceof KimiSession)) throw new Error("Expected a Kimi session.");
+      await session.compact();
+    },
     models: async (_cwd, useProxy) => {
       const key = this.#proxied(useProxy) ? "proxy" : "direct";
       return (await this.#catalog.get(key, () => this.#loadCatalog(useProxy))).models;
     },
     permissions: async () => [...KIMI_PERMISSIONS],
-    usage: async ({ nativeId }) => this.#usage.get(nativeId) ?? null,
+    usage: async ({ nativeId, useProxy }) => {
+      const quota = await this.#readQuota(useProxy);
+      const context = this.#usage.get(nativeId) ?? [{ kind: "context" as const, percent: null }];
+      return [...context, ...quota];
+    },
     deleteSession: async (id, _cwd, useProxy) => {
       const { client } = await this.#resident(useProxy);
       try {
@@ -121,6 +130,19 @@ export class KimiAdapter implements AgentAdapter {
     return { models: modelOptions(items), permissions: [...KIMI_PERMISSIONS] };
   }
 
+  async #readQuota(useProxy?: boolean): Promise<UsagePart[]> {
+    try {
+      const resident = await this.#resident(useProxy);
+      // Share in-flight account queries only. Each group's context is read separately.
+      resident.quota ??= resident.client.usage().then(quotaParts).finally(() => {
+        delete resident.quota;
+      });
+      return await resident.quota;
+    } catch {
+      return [{ kind: "unavailable" }];
+    }
+  }
+
   startSession(options: SessionOptions): Promise<AgentSession> {
     return this.#open(null, options);
   }
@@ -170,6 +192,25 @@ export class KimiAdapter implements AgentAdapter {
       throw loginRequired(error) ? new LocalizedError(localText("error.kimiLogin")) : error;
     }
   }
+}
+
+export function quotaParts(response: unknown): UsagePart[] {
+  const parts: UsagePart[] = [];
+  if (isRecord(response) && response.kind === "ok" && isRecord(response.quota) && isRecord(response.quota.usages)) {
+    // monthCode is a breakdown of monthTotal, not a separate allowance.
+    for (const key of ["limit5h", "monthTotal"]) {
+      const value = response.quota.usages[key];
+      if (!isRecord(value) || typeof value.usedRatio !== "number" || !Number.isFinite(value.usedRatio)) continue;
+      const reset = typeof value.resetAt === "string" ? Date.parse(value.resetAt) : NaN;
+      parts.push({
+        kind: "quota",
+        window: key === "limit5h" ? { minutes: 300 } : { name: "Monthly" },
+        left: Math.max(0, Math.min(100, 100 - value.usedRatio * 100)),
+        ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}),
+      });
+    }
+  }
+  return parts.length ? parts : [{ kind: "unavailable" }];
 }
 
 export function modelOptions(items: KapModel[]): ModelOption[] {

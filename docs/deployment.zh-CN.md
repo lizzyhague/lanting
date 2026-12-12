@@ -28,7 +28,9 @@
   新会话把群聊规则追加到 Kimi 的系统提示词中。工作目录需要可写，规则以明文保存在
   `.kimi-code/agents/lanting-*.md`，相同内容复用同一文件，删群后文件仍保留。
   在 Git 仓库中，lanting 会把本地忽略规则写入 `info/exclude`，不修改 `.gitignore`。
-  支持切换模型和思考强度、显示上下文用量，以及永久删群时删除原生会话。旧 ACP 会话不迁移，请新建群使用 KAP。
+  支持切换模型和思考强度、手动压缩上下文，以及永久删群时删除原生会话。用量栏显示当前会话的上下文占用、
+  会员的 5 小时和月总额度剩余百分比，以及 Kimi 提供的重置时间。额度查询失败时仍显示已有的上下文用量。
+  旧 ACP 会话不迁移，请新建群使用 KAP。
   Kiro CLI 按[官方安装说明](https://kiro.dev/docs/getting-started/installation/)安装，
   并用运行 lanting 的同一个账户执行 `kiro-cli login`。lanting 通过
   `kiro-cli acp --agent-engine v3` 启动，只支持 v3 引擎，固定使用 Default（`vibe`）模式。

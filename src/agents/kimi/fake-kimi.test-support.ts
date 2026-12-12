@@ -75,6 +75,16 @@ const server=createServer(async(req,res)=>{
   let raw="";
   for await (const chunk of req) raw+=chunk;
   const body=raw?JSON.parse(raw):{};
+  if(path==="oauth/usage"){
+    if(req.method!=="GET" || raw) return reply(null,40001,"expected GET without body");
+    appendFileSync(file("usage-requests"),proxy+"\\n");
+    if(existsSync(file("usage-error"))) return reply(null,50301,"unavailable");
+    const usages={
+      limit5h:{usedRatio:0.25,resetAt:"2030-01-01T12:00:00Z"},
+      limit7d:{usedRatio:0.7},monthTotal:{usedRatio:0.125},monthCode:{usedRatio:0.05},
+    };
+    return reply({kind:"ok",quota:{usages,extraUsage:null}});
+  }
   if(path==="models") return reply({items:[
     {model:"kimi-code/default",display_name:"K2.8 Preview",provider:"",support_efforts:["low","high","max"],default_effort:"max"},
     {model:"kimi-code/k3",display_name:"K3",provider:"Kimi K3",support_efforts:["low","high"],default_effort:"high"},
@@ -97,6 +107,29 @@ const server=createServer(async(req,res)=>{
     return reply({id,activity});
   }
   if(action===":delete") { delete sessions[id]; save(); return reply({deleted:true}); }
+  if(action===":compact"){
+    if(req.method!=="POST" || raw!=="{}") return reply(null,40001,"invalid compact request");
+    if(!session.prompts.length) return reply(null,40910,"No messages to compact.");
+    if(turns.has(id)) return reply(null,40901,"busy");
+    const mode=session.prompts.at(-1);
+    emit(id,"agent",{compacting:false});
+    if(mode==="no-start") return reply({});
+    emit(id,"agent",{compacting:true});
+    if(mode==="disconnect-compact") { reply({}); return sockets.get(id).terminate(); }
+    if(mode==="hold-compact") return reply({});
+    const finish=()=>{
+      if(mode==="error-compact") emit(id,"notice",{level:"error",detail:"Could not summarize."});
+      else {
+        emit(id,"context",{context_tokens:100,max_context_tokens:1000});
+        const item={type:"system",kind:"compaction",trigger:"manual",status:mode==="failed-item"?"failed":"ended"};
+        emit(id,"item.ended",{item});
+      }
+      emit(id,"agent",{compacting:false});
+    };
+    if(mode==="early-compact") { finish(); return setTimeout(()=>reply({}),25); }
+    reply({});
+    return setTimeout(finish,30);
+  }
   if(action===":reload") {
     if(turns.has(id)) return reply(null,40901,"busy");
     refresh(session.cwd);

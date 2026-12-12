@@ -39,8 +39,10 @@ Do not commit completed configuration files.
   The rules remain in plaintext in `.kimi-code/agents/lanting-*.md`, even after group deletion.
   Identical rules reuse the same file. In Git repositories lanting adds a local exclusion
   to `info/exclude`. It leaves `.gitignore` unchanged.
-  lanting supports model and thinking level selection, context usage and native session
-  deletion. Existing ACP sessions are not migrated. Start a new group for KAP.
+  lanting supports model and thinking level selection, manual context compaction and native
+  session deletion. The usage row shows session context usage, the percentages remaining in
+  the five-hour and monthly plan limits, and reset times when available. Context usage remains
+  visible if the quota lookup fails. Existing ACP sessions are not migrated. Start a new group for KAP.
   Install Kiro CLI using the [official installation instructions](https://kiro.dev/docs/getting-started/installation/)
   and run `kiro-cli login` as the account that runs lanting. lanting starts
   `kiro-cli acp --agent-engine v3` and supports only the v3 engine, with Default (`vibe`) mode fixed.

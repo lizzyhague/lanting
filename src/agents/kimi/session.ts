@@ -27,6 +27,14 @@ type Turn = {
 type UsageListener = (id: string, parts: UsagePart[]) => void;
 type ToolActivity = ToolName & { kind: "tool"; detail: string };
 
+type Compaction = {
+  started: boolean;
+  result?: Record<string, unknown>;
+  failure?: Error;
+  done: PromiseWithResolvers<void>;
+  controller: AbortController;
+};
+
 export function loginRequired(error: unknown): boolean {
   return (error instanceof KapError && (error.status === 401 || error.code === 40101))
     || (error instanceof Error && /authentication required|not logged in|kimi login|unauthorized/iu.test(error.message));
@@ -39,6 +47,8 @@ export class KimiSession implements AgentSession {
   readonly #usage: UsageListener;
   #subscription?: KapSubscription;
   #turn: Turn | null = null;
+  #compacting = false;
+  #compaction: Compaction | undefined;
   #closed = false;
   #cleanup?: Promise<unknown>;
 
@@ -54,6 +64,7 @@ export class KimiSession implements AgentSession {
     session.#subscription = await client.subscribe(id, (event) => session.#onEvent(event));
     void session.#subscription.closed.then((error) => {
       if (error && session.#turn) session.#fail(session.#turn, error);
+      if (error) session.#abortCompaction(error);
     });
     return session;
   }
@@ -62,9 +73,37 @@ export class KimiSession implements AgentSession {
     return !this.#closed && this.#client.service.running && !!this.#subscription?.connected;
   }
 
-  async *send(text: string): AsyncIterable<AgentEvent> {
+  #requireIdle(): void {
     if (!this.alive) throw new Error("The Kimi connection is closed.");
     if (this.#turn) throw new Error("Kimi is still handling the previous round.");
+    if (this.#compaction || this.#compacting) throw new Error("Kimi is already compacting.");
+  }
+
+  async compact(timeoutMs = 120_000): Promise<void> {
+    this.#requireIdle();
+    // KAP can emit the start and completion events before the POST response arrives.
+    const done = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    this.#compaction = { started: false, done, controller };
+    const timer = setTimeout(() => {
+      this.#abortCompaction(this.#compaction?.failure ?? new Error("Timed out waiting for Kimi to confirm compaction."));
+    }, timeoutMs);
+    try {
+      await Promise.all([done.promise, this.#client.compact(this.nativeId, controller.signal)]);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      this.#compaction = undefined;
+    }
+  }
+
+  #abortCompaction(error: Error): void {
+    this.#compaction?.done.reject(error);
+    this.#compaction?.controller.abort(error);
+  }
+
+  async *send(text: string): AsyncIterable<AgentEvent> {
+    this.#requireIdle();
     const turn: Turn = {
       channel: new EventChannel(), approvals: new Map(), tools: new Map(),
       assistantStart: 0, segment: "", interrupted: false,
@@ -94,6 +133,7 @@ export class KimiSession implements AgentSession {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#abortCompaction(new Error("Kimi session closed during compaction."));
     await this.interrupt();
     this.#subscription?.close();
     await this.#cleanup;
@@ -128,11 +168,16 @@ export class KimiSession implements AgentSession {
   }
 
   #onEvent(event: KapEvent): void {
+    if (event.type === "agent" && typeof event.compacting === "boolean") this.#compacting = event.compacting;
     if (event.type === "context") {
       const { context_tokens: used, max_context_tokens: size } = event;
       if (typeof used === "number" && typeof size === "number" && size > 0) {
         this.#usage(this.nativeId, [{ kind: "context", percent: Math.max(0, Math.min(100, used / size * 100)) }]);
       }
+      return;
+    }
+    if (this.#compaction) {
+      this.#onCompaction(this.#compaction, event);
       return;
     }
     const turn = this.#turn;
@@ -172,6 +217,35 @@ export class KimiSession implements AgentSession {
         }
       } else if (item.type === "tool_call") {
         this.#tool(turn, item.item_id, item);
+      }
+    }
+  }
+
+  #onCompaction(compaction: Compaction, event: KapEvent): void {
+    const { done } = compaction;
+    if (event.type === "notice" && event.level === "error") {
+      const message = event.detail || event.title;
+      compaction.failure = new Error(typeof message === "string" ? message : "Kimi compaction failed.");
+      if (!compaction.started) done.reject(compaction.failure);
+    } else if (event.type === "turn.ended" && isRecord(event.turn) && event.turn.kind === "system"
+      && (event.turn.outcome === "failed" || event.turn.outcome === "interrupted")) {
+      compaction.failure ??= new Error("Kimi did not complete compaction.");
+      if (!compaction.started) done.reject(compaction.failure);
+    } else if (["item.started", "item.updated", "item.ended"].includes(event.type)
+      && isRecord(event.item) && event.item.type === "system" && event.item.kind === "compaction"
+      && event.item.trigger !== "auto") {
+      compaction.result = event.item;
+    } else if (event.type === "agent") {
+      if (event.compacting === true) compaction.started = true;
+      // An initial idle snapshot alone cannot confirm completion.
+      if (event.compacting !== false || !(compaction.started || compaction.result)) return;
+      const item = compaction.result;
+      if (compaction.failure) {
+        done.reject(compaction.failure);
+      } else if (item && (item.status !== "ended" || item.outcome === "failed" || item.outcome === "interrupted")) {
+        done.reject(new Error("Kimi did not complete compaction."));
+      } else {
+        done.resolve();
       }
     }
   }
