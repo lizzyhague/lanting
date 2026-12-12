@@ -22,9 +22,13 @@
   ACP Server 只在打开会话后才返回模型列表和 `/usage` 额度报告，所以 lanting 会保活一个常驻 ACP Server 进程，
   复用一个空的 Antigravity 会话（其 id 存在 `DATA_DIR/agents/antigravity/` 下），用于模型列表和额度查询。
   lanting 不支持压缩 Antigravity 的上下文，永久删除群时也不删除 Antigravity 自己保存的会话。
-  Kimi Code 按官方说明安装，并用运行 lanting 的同一个账户执行 `kimi login`。lanting 可以切换
-  Kimi 的模型和思考强度、显示上下文用量，并在永久删除群时删除 Kimi 保存的会话；Kimi 的 ACP
-  接口不提供手动压缩上下文。
+  使用 Kimi Code 需要 Git 和支持 Kimi Agent Protocol（KAP）1.0.0 的 CLI。用运行 lanting 的账户执行
+  `kimi login`。首次使用（包括查询模型）时，lanting 在本机回环地址的随机端口启动自己的 `kimi web`
+  服务，各群共用服务、会话独立，后端退出时关闭。直连和代理都用到时才会开两个进程。
+  新会话把群聊规则追加到 Kimi 的系统提示词中。工作目录需要可写，规则以明文保存在
+  `.kimi-code/agents/lanting-*.md`，相同内容复用同一文件，删群后文件仍保留。
+  在 Git 仓库中，lanting 会把本地忽略规则写入 `info/exclude`，不修改 `.gitignore`。
+  支持切换模型和思考强度、显示上下文用量，以及永久删群时删除原生会话。旧 ACP 会话不迁移，请新建群使用 KAP。
   Kiro CLI 按[官方安装说明](https://kiro.dev/docs/getting-started/installation/)安装，
   并用运行 lanting 的同一个账户执行 `kiro-cli login`。lanting 通过
   `kiro-cli acp --agent-engine v3` 启动，只支持 v3 引擎，固定使用 Default（`vibe`）模式。

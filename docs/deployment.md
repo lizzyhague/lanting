@@ -30,9 +30,17 @@ Do not commit completed configuration files.
   `DATA_DIR/agents/antigravity/`, and reuses it for model lookups and quota queries. lanting cannot
   compact Antigravity's context and does not delete Antigravity's saved session when a group is
   permanently deleted.
-  Install Kimi Code with its official installer and run `kimi login` as the account that runs
-  lanting. lanting can select Kimi's model and thinking level, display context usage, and delete its
-  saved session. Kimi's ACP interface does not provide manual context compaction.
+  For Kimi Code, install Git and a CLI with Kimi Agent Protocol (KAP) 1.0.0 support. Run
+  `kimi login` as the account that runs lanting. On first use, lanting starts its own
+  `kimi web` service on a random loopback port. Groups share it until shutdown, each with
+  a separate session. Direct and proxied requests use separate processes only when both
+  routes are used. Model lookups also count as use.
+  New sessions append the group rules to Kimi's system prompt. The workspace must be writable.
+  The rules remain in plaintext in `.kimi-code/agents/lanting-*.md`, even after group deletion.
+  Identical rules reuse the same file. In Git repositories lanting adds a local exclusion
+  to `info/exclude`. It leaves `.gitignore` unchanged.
+  lanting supports model and thinking level selection, context usage and native session
+  deletion. Existing ACP sessions are not migrated. Start a new group for KAP.
   Install Kiro CLI using the [official installation instructions](https://kiro.dev/docs/getting-started/installation/)
   and run `kiro-cli login` as the account that runs lanting. lanting starts
   `kiro-cli acp --agent-engine v3` and supports only the v3 engine, with Default (`vibe`) mode fixed.

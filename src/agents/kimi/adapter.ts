@@ -1,39 +1,23 @@
-import { proxyEnvironment } from "../proxy.ts";
+import { proxyAvailable, proxyEnvironment } from "../proxy.ts";
 import type { AgentFeatures, UsagePart } from "../../features/index.ts";
-import { englishText, localText, LocalizedError } from "../../i18n/text.ts";
+import { localText, LocalizedError } from "../../i18n/text.ts";
 import { CatalogCache } from "../catalog-cache.ts";
-import { EventChannel } from "../event-channel.ts";
+import { ensurePrivateDirectory } from "../../state/atomic-json.ts";
 import {
   type AgentAdapter,
   type AgentCatalog,
-  type AgentEvent,
   type AgentSession,
-  type ApprovalAnswer,
-  deniedMessage,
-  genericTool,
   localizedPermission,
   type ModelOption,
   type PermissionOption,
   type SessionOptions,
-  type ToolName,
-  toolNameOr,
 } from "../types.ts";
-import {
-  AUTH_REQUIRED_CODE,
-  KimiAcpClient,
-  KimiRpcError,
-  type KimiPermissionOutcome,
-  type KimiPermissionRequest,
-  type KimiSessionConfig,
-  type KimiUpdate,
-} from "./acp-client.ts";
+import { KapClient, type KapModel } from "./kap-client.ts";
+import { KapError, LocalKimiService } from "./local-service.ts";
+import { writeProfile } from "./profile.ts";
+import { KimiSession, loginRequired } from "./session.ts";
 
-export type KimiAdapterOptions = { executable: string };
-
-const INTERRUPT_TIMEOUT_MS = 10_000;
-const ALWAYS_APPROVE = "always-approve";
-const DEFAULT_MODE = "default";
-const HUMAN_TOOL_NAMES = ["askuserquestion", "askuser", "requestuserinput", "elicitation"];
+export type KimiAdapterOptions = { executable: string; stateDirectory: string };
 
 export const KIMI_PERMISSIONS: readonly PermissionOption[] = [
   localizedPermission({
@@ -42,48 +26,44 @@ export const KIMI_PERMISSIONS: readonly PermissionOption[] = [
     description: localText("permission.kimi.ask"),
   }),
   localizedPermission({
-    id: ALWAYS_APPROVE,
+    id: "always-approve",
     label: "Always approve",
     description: localText("permission.kimi.alwaysApprove"),
     danger: true,
   }),
 ];
 
-export const LOGIN_REQUIRED = localText("error.kimiLogin");
-
-export function firstMessage(systemPrompt: string, text: string): string {
-  return [
-    "[lanting group chat rules: they apply to this whole session]",
-    systemPrompt.trim(),
-    "[End of group chat rules]",
-    "",
-    text,
-  ].join("\n");
-}
+type Resident = {
+  client: KapClient;
+  profiles: Map<string, Set<string>>;
+};
 
 export class KimiAdapter implements AgentAdapter {
   readonly kind = "kimi";
+  // Release the group's WebSocket after a turn. The shared service and native session survive.
   readonly closeAfterTurn = true;
   readonly #options: KimiAdapterOptions;
-  readonly #catalogCache = new CatalogCache();
+  readonly #catalog = new CatalogCache();
   readonly #usage = new Map<string, UsagePart[]>();
+  readonly #residents = new Map<boolean, Promise<Resident>>();
+  readonly #closing = new AbortController();
+  #creating = Promise.resolve();
 
   readonly features: AgentFeatures = {
-    models: async (cwd, useProxy) => (await this.#catalog(cwd, useProxy)).models,
-    permissions: async (cwd, useProxy) => (await this.#catalog(cwd, useProxy)).permissions,
+    models: async (_cwd, useProxy) => {
+      const key = this.#proxied(useProxy) ? "proxy" : "direct";
+      return (await this.#catalog.get(key, () => this.#loadCatalog(useProxy))).models;
+    },
+    permissions: async () => [...KIMI_PERMISSIONS],
     usage: async ({ nativeId }) => this.#usage.get(nativeId) ?? null,
-    deleteSession: async (nativeId, cwd, useProxy) => {
-      const client = this.#client(cwd, useProxy);
+    deleteSession: async (id, _cwd, useProxy) => {
+      const { client } = await this.#resident(useProxy);
       try {
-        await client.initialize();
-        await client.sessionDelete(nativeId).catch((error: unknown) => {
-          // Kimi reports an unknown session as invalidParams; lanting deletion is idempotent.
-          if (!(error instanceof KimiRpcError) || error.code !== -32602) throw error;
-        });
-        this.#usage.delete(nativeId);
-      } finally {
-        await client.close();
+        await client.deleteSession(id);
+      } catch (error) {
+        if (!(error instanceof KapError && error.code === 40401)) throw error;
       }
+      this.#usage.delete(id);
     },
   };
 
@@ -91,371 +71,113 @@ export class KimiAdapter implements AgentAdapter {
     this.#options = options;
   }
 
+  async close(): Promise<void> {
+    this.#closing.abort();
+    await Promise.all([...this.#residents.values()].map(async (pending) => {
+      const resident = await pending.catch(() => null);
+      await resident?.client.service.close();
+    }));
+  }
+
+  #proxied(useProxy?: boolean): boolean {
+    return useProxy !== false && proxyAvailable();
+  }
+
+  async #resident(useProxy?: boolean): Promise<Resident> {
+    const proxied = this.#proxied(useProxy);
+    const previous = this.#residents.get(proxied);
+    if (previous) {
+      const resident = await previous;
+      this.#closing.signal.throwIfAborted();
+      if (resident.client.service.running) return resident;
+      await resident.client.service.close();
+      // Another caller may have installed a replacement while we awaited the same exit.
+      if (this.#residents.get(proxied) !== previous) return this.#resident(useProxy);
+    }
+    this.#closing.signal.throwIfAborted();
+    const pending = this.#launch(proxied);
+    this.#residents.set(proxied, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      this.#residents.delete(proxied);
+      throw error;
+    }
+  }
+
+  async #launch(proxied: boolean): Promise<Resident> {
+    const { executable, stateDirectory } = this.#options;
+    await ensurePrivateDirectory(stateDirectory);
+    const env = proxyEnvironment(proxied);
+    delete env.ACCESS_TOKEN;
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    const service = await LocalKimiService.start({ executable, cwd: stateDirectory, env, signal: this.#closing.signal });
+    return { client: new KapClient(service), profiles: new Map() };
+  }
+
+  async #loadCatalog(useProxy?: boolean): Promise<AgentCatalog> {
+    const { client } = await this.#resident(useProxy);
+    const { items } = await client.models();
+    return { models: modelOptions(items), permissions: [...KIMI_PERMISSIONS] };
+  }
+
   startSession(options: SessionOptions): Promise<AgentSession> {
-    return KimiSession.open(null, options, this.#options, (id, usage) => this.#usage.set(id, usage));
+    return this.#open(null, options);
   }
 
   resumeSession(nativeId: string, options: SessionOptions): Promise<AgentSession> {
-    return KimiSession.open(nativeId, options, this.#options, (id, usage) => this.#usage.set(id, usage));
+    return this.#open(nativeId, options);
   }
 
-  #catalog(cwd: string, useProxy?: boolean): Promise<AgentCatalog> {
-    return this.#catalogCache.get(`${cwd}\0${useProxy}`, async () => {
-      const client = this.#client(cwd, useProxy);
-      let sessionId: string | null = null;
-      try {
-        await client.initialize();
-        const config = await client.sessionNew(cwd);
-        sessionId = config.sessionId;
-        return { models: modelOptions(config), permissions: [...KIMI_PERMISSIONS] };
-      } finally {
-        if (sessionId) await client.sessionDelete(sessionId).catch(() => {});
-        await client.close();
-      }
-    });
-  }
-
-  #client(cwd: string, useProxy?: boolean): KimiAcpClient {
-    return new KimiAcpClient({ executable: this.#options.executable, cwd, env: childEnvironment(proxyEnvironment(useProxy)) });
-  }
-}
-
-type Turn = {
-  channel: EventChannel<AgentEvent>;
-  segment: string;
-  interrupted: boolean;
-};
-
-type UsageListener = (sessionId: string, usage: UsagePart[]) => void;
-
-class KimiSession implements AgentSession {
-  readonly #client: KimiAcpClient;
-  readonly #options: SessionOptions;
-  readonly #usage: UsageListener;
-  readonly #approvals = new Map<number | string, AbortController>();
-  readonly #toolCalls = new Map<string, Record<string, unknown>>();
-  #sessionId = "";
-  #rulesPending = false;
-  #turn: Turn | null = null;
-
-  private constructor(client: KimiAcpClient, options: SessionOptions, usage: UsageListener) {
-    this.#client = client;
-    this.#options = options;
-    this.#usage = usage;
-    client.on("update", (payload: KimiUpdate) => this.#onUpdate(payload));
-    client.on("permission", (request: KimiPermissionRequest) => this.#onPermission(request));
-    client.on("exit", () => {
-      this.#cancelApprovals();
-      const turn = this.#turn;
-      if (!turn) return;
-      this.#finish(turn.interrupted
-        ? { type: "end", outcome: "interrupted", text: turn.segment }
-        : { type: "end", outcome: "failed", text: turn.segment, error: "The Kimi process exited." });
-    });
-  }
-
-  static async open(
-    sessionId: string | null,
-    options: SessionOptions,
-    adapter: KimiAdapterOptions,
-    usage: UsageListener,
-  ): Promise<KimiSession> {
-    const client = new KimiAcpClient({
-      executable: adapter.executable,
-      cwd: options.cwd,
-      env: childEnvironment(proxyEnvironment(options.useProxy)),
-    });
-    const session = new KimiSession(client, options, usage);
-    try {
-      await client.initialize();
-      const config = sessionId
-        ? await client.sessionResume(sessionId, options.cwd)
-        : await client.sessionNew(options.cwd);
-      session.#sessionId = config.sessionId;
-      session.#rulesPending = sessionId === null;
-      await applySettings(client, config.sessionId, options);
-      return session;
-    } catch (error) {
-      if (client.stderrTail.trim()) console.error(`Kimi stderr: ${client.stderrTail.trim()}`);
-      await session.close();
-      throw isAuthRequired(error) ? new LocalizedError(LOGIN_REQUIRED) : error;
-    }
-  }
-
-  get nativeId(): string | null {
-    return this.#sessionId || null;
-  }
-
-  get alive(): boolean {
-    return this.#client.alive;
-  }
-
-  async *send(text: string): AsyncIterable<AgentEvent> {
-    if (!this.alive) throw new Error("The Kimi process is closed.");
-    if (this.#turn) throw new Error("Kimi is still handling the previous round.");
-    const turn: Turn = { channel: new EventChannel<AgentEvent>(), segment: "", interrupted: false };
-    this.#toolCalls.clear();
-    this.#turn = turn;
-    const prompt = this.#rulesPending ? firstMessage(this.#options.systemPrompt, text) : text;
-    this.#rulesPending = false;
-    void this.#client.sessionPrompt(this.#sessionId, prompt).then(
-      (result) => {
-        const stop = result.stopReason ?? "end_turn";
-        if (turn.interrupted || stop === "cancelled") {
-          this.#finish({ type: "end", outcome: "interrupted", text: turn.segment });
-        } else if (stop === "end_turn") {
-          this.#finish({ type: "end", outcome: "completed", text: turn.segment });
-        } else {
-          this.#finish({ type: "end", outcome: "failed", text: turn.segment, error: `Kimi ended the round early (${stop}).` });
-        }
-      },
-      (error: unknown) => {
-        this.#finish({
-          type: "end",
-          outcome: turn.interrupted ? "interrupted" : "failed",
-          text: turn.segment,
-          ...(turn.interrupted ? {} : isAuthRequired(error)
-            ? { error: englishText(LOGIN_REQUIRED), errorText: LOGIN_REQUIRED }
-            : { error: errorText(error) }),
-        });
-      },
-    );
-    yield* turn.channel;
-  }
-
-  async interrupt(): Promise<void> {
-    const turn = this.#turn;
-    if (!turn) return;
-    turn.interrupted = true;
-    this.#cancelApprovals();
-    this.#client.sessionCancel(this.#sessionId);
-    const ended = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), INTERRUPT_TIMEOUT_MS);
-      void (async () => {
-        while (this.#turn === turn && this.alive) await new Promise((r) => setTimeout(r, 50));
-        clearTimeout(timer);
-        resolve(true);
-      })();
-    });
-    if (!ended) {
-      this.#finish({ type: "end", outcome: "interrupted", text: turn.segment });
-      await this.close();
-    }
-  }
-
-  async close(): Promise<void> {
-    this.#cancelApprovals();
-    await this.#client.close();
-  }
-
-  #finish(event: Extract<AgentEvent, { type: "end" }>): void {
-    const turn = this.#turn;
-    if (!turn) return;
-    this.#turn = null;
-    turn.channel.push(event);
-    turn.channel.end();
-  }
-
-  #onUpdate(payload: KimiUpdate): void {
-    if (payload.sessionId !== this.#sessionId) return;
-    const update = payload.update;
-    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
-    if (kind === "usage_update") {
-      const used = finiteNumber(update.used);
-      const size = finiteNumber(update.size);
-      if (used !== null && size !== null && size > 0) {
-        this.#usage(this.#sessionId, [{ kind: "context", percent: Math.max(0, Math.min(100, used / size * 100)) }]);
-      }
-      return;
-    }
-    const turn = this.#turn;
-    if (!turn) return;
-    if (kind === "agent_message_chunk") {
-      const text = contentText(update.content);
-      if (!text) return;
-      turn.segment += text;
-      turn.channel.push({ type: "text", delta: text });
-      return;
-    }
-    if (kind === "tool_call" || kind === "tool_call_update") {
-      const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
-      const previous = id ? this.#toolCalls.get(id) : undefined;
-      this.#rememberToolCall(update);
-      const toolCall = (id ? this.#toolCalls.get(id) : undefined) ?? update;
-      if (kind === "tool_call_update") {
-        if (previous && JSON.stringify(toolActivity(previous)) !== JSON.stringify(toolActivity(toolCall))) {
-          turn.channel.push({ type: "activity.update", toolCallId: id, activity: { ...toolActivity(toolCall), toolCallId: id } });
-        }
-        return;
-      }
-      if (turn.segment.trim()) turn.channel.push({ type: "activity", activity: { kind: "note", text: turn.segment } });
-      turn.segment = "";
-      turn.channel.push({ type: "activity", activity: { ...toolActivity(toolCall), ...(id ? { toolCallId: id } : {}) } });
-    }
-  }
-
-  #rememberToolCall(update: Record<string, unknown>): void {
-    const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
-    if (!id) return;
-    const previous = this.#toolCalls.get(id) ?? {};
-    const merged = { ...previous, ...update };
-    // Kimi first titles a call with the tool's name, then retitles it with a sentence that already holds the
-    // arguments ("Reading /path"). Keeping the first title stops the name from repeating the detail line.
-    if (typeof previous.title === "string" && previous.title.trim()) merged.title = previous.title;
-    const input = inputFromContent(update.content);
-    if (input) merged.rawInput = { ...objectField(previous.rawInput), ...objectField(merged.rawInput), ...input };
-    this.#toolCalls.set(id, merged);
-  }
-
-  #onPermission(request: KimiPermissionRequest): void {
-    const turn = this.#turn;
-    if (request.sessionId !== this.#sessionId || !turn || turn.interrupted) {
-      this.#client.respondPermission(request.rpcId, { outcome: "cancelled" });
-      return;
-    }
-    const id = typeof request.toolCall.toolCallId === "string" ? request.toolCall.toolCallId : "";
-    const toolCall = { ...(id ? this.#toolCalls.get(id) : {}), ...request.toolCall };
-    if (isHumanRequired(toolCall)) {
-      this.#client.respondPermission(request.rpcId, { outcome: "cancelled" });
-      turn.channel.push({
-        type: "activity",
-        activity: { kind: "denied", ...genericTool("tool.question"), ...deniedMessage(localText("denied.askInReply")) },
-      });
-      return;
-    }
-    if (this.#options.settings.permission === ALWAYS_APPROVE) {
-      this.#client.respondPermission(request.rpcId, permissionOutcome(request, { decision: "allow", message: "" }));
-      return;
-    }
-    const controller = new AbortController();
-    this.#approvals.set(request.rpcId, controller);
-    const tool = toolActivity(toolCall);
-    const settle = (outcome: KimiPermissionOutcome) => {
-      if (this.#approvals.get(request.rpcId) !== controller) return;
-      this.#approvals.delete(request.rpcId);
-      this.#client.respondPermission(request.rpcId, outcome);
+  async #open(nativeId: string | null, options: SessionOptions): Promise<AgentSession> {
+    const resident = await this.#resident(options.useProxy);
+    const { client, profiles } = resident;
+    const { cwd, settings } = options;
+    const config = {
+      ...(settings.model ? { model: settings.model } : {}),
+      ...(settings.effort ? { thinking: settings.effort } : {}),
     };
-    void this.#options.requestApproval({
-      ...(tool.toolKey ? { toolName: tool.toolName, toolKey: tool.toolKey } : { toolName: tool.toolName }),
-      detail: tool.detail || permissionReason(request.toolCall),
-    }, controller.signal).then(
-      (answer) => settle(permissionOutcome(request, answer)),
-      () => settle({ outcome: "cancelled" }),
-    );
-  }
-
-  #cancelApprovals(): void {
-    for (const [rpcId, controller] of this.#approvals) {
-      this.#approvals.delete(rpcId);
-      controller.abort();
-      this.#client.respondPermission(rpcId, { outcome: "cancelled" });
+    let id = nativeId;
+    try {
+      if (id === null) {
+        // Serialize profile writes and discovery, never the conversations themselves.
+        const pending = this.#creating.then(async () => {
+          const profile = await writeProfile(cwd, options.systemPrompt);
+          const known = profiles.get(cwd);
+          if (known && !known.has(profile)) {
+            // Reload through an empty session so another group's active turn is never disturbed.
+            const scratch = await client.createSession({ cwd });
+            try {
+              await client.reload(scratch.id);
+            } finally {
+              await client.deleteSession(scratch.id);
+            }
+          }
+          const created = await client.createSession({ cwd, profile, config });
+          profiles.set(cwd, (known ?? new Set<string>()).add(profile));
+          return created.id;
+        });
+        this.#creating = pending.then(() => {}, () => {});
+        id = await pending;
+      } else {
+        if (!profiles.has(cwd)) profiles.set(cwd, new Set());
+        await client.settleBackground(id);
+        await client.updateConfig(id, config);
+      }
+      return await KimiSession.open(client, id, options, (key, usage) => this.#usage.set(key, usage));
+    } catch (error) {
+      if (nativeId === null && id) await client.deleteSession(id).catch(() => {});
+      throw loginRequired(error) ? new LocalizedError(localText("error.kimiLogin")) : error;
     }
   }
 }
 
-async function applySettings(client: KimiAcpClient, sessionId: string, options: SessionOptions): Promise<void> {
-  await client.sessionSetConfigOption(sessionId, "mode", DEFAULT_MODE);
-  if (options.settings.model) await client.sessionSetConfigOption(sessionId, "model", options.settings.model);
-  if (options.settings.effort) await client.sessionSetConfigOption(sessionId, "thinking", options.settings.effort);
-}
-
-export function modelOptions(config: KimiSessionConfig): ModelOption[] {
-  const model = selectOption(config.configOptions, "model");
-  const thinking = selectOption(config.configOptions, "thinking");
-  const efforts = thinking.options.map((option) => option.value);
-  return model.options.map((option) => ({
-    id: option.value,
-    label: option.name || option.value,
-    description: option.description,
-    efforts,
-    ...(thinking.currentValue ? { defaultEffort: thinking.currentValue } : {}),
+export function modelOptions(items: KapModel[]): ModelOption[] {
+  return items.map((item) => ({
+    id: item.model,
+    label: item.display_name || item.model,
+    description: item.provider ?? "",
+    efforts: item.support_efforts ?? [],
+    ...(item.default_effort ? { defaultEffort: item.default_effort } : {}),
   }));
-}
-
-function selectOption(values: unknown[], id: string): {
-  currentValue: string;
-  options: Array<{ value: string; name: string; description: string }>;
-} {
-  const entry = values.map(objectField).find((candidate) => candidate.id === id) ?? {};
-  const options = Array.isArray(entry.options) ? entry.options.map(objectField).flatMap((option) =>
-    typeof option.value === "string"
-      ? [{
-        value: option.value,
-        name: typeof option.name === "string" ? option.name : "",
-        description: typeof option.description === "string" ? option.description : "",
-      }]
-      : []) : [];
-  return { currentValue: typeof entry.currentValue === "string" ? entry.currentValue : "", options };
-}
-
-function permissionOutcome(request: KimiPermissionRequest, answer: ApprovalAnswer): KimiPermissionOutcome {
-  const kind = answer.decision === "allow" ? "allow_once" : "reject_once";
-  const option = request.options.find((candidate) => candidate.kind === kind);
-  return option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" };
-}
-
-export function toolActivity(toolCall: Record<string, unknown>): { kind: "tool"; detail: string } & ToolName {
-  const title = typeof toolCall.title === "string" ? toolCall.title.trim() : "";
-  const toolKind = typeof toolCall.kind === "string" ? toolCall.kind : "";
-  const input = objectField(toolCall.rawInput);
-  const value = (keys: string[]) => keys.map((key) => input[key])
-    .find((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)?.trim() ?? "";
-  const command = value(["command", "cmd"]);
-  const path = value(["path", "file_path", "absolute_path", "file", "directory"]);
-  const query = value(["pattern", "query", "regex", "glob"]);
-  const detail = (command || [query, path].filter(Boolean).join(" · ")).replaceAll(/\s+/gu, " ").trim().slice(0, 240);
-  if (toolKind === "execute" || title.toLowerCase() === "bash") {
-    return { kind: "tool", toolName: "bash", detail };
-  }
-  return { kind: "tool", ...toolNameOr(title || toolKind, "tool.generic"), detail };
-}
-
-function inputFromContent(content: unknown): Record<string, unknown> | null {
-  const text = contentText(content).trim();
-  if (!text.startsWith("{")) return null;
-  try {
-    return objectField(JSON.parse(text));
-  } catch {
-    return null;
-  }
-}
-
-function contentText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.map((item) => contentText(objectField(item).content)).join("");
-  const object = objectField(content);
-  if (typeof object.text === "string") return object.text;
-  return object.content === undefined ? "" : contentText(object.content);
-}
-
-function permissionReason(toolCall: Record<string, unknown>): string {
-  return contentText(toolCall.content).replace(/^Requesting approval to\s*/u, "").trim().slice(0, 240);
-}
-
-function isHumanRequired(toolCall: Record<string, unknown>): boolean {
-  const title = typeof toolCall.title === "string" ? toolCall.title.toLowerCase().replaceAll(/[^a-z0-9]/gu, "") : "";
-  return HUMAN_TOOL_NAMES.some((name) => title.includes(name));
-}
-
-function isAuthRequired(error: unknown): boolean {
-  return error instanceof KimiRpcError && error.code === AUTH_REQUIRED_CODE;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function objectField(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-function childEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const child = { ...environment };
-  delete child.ACCESS_TOKEN;
-  delete child.CLAUDE_CODE_OAUTH_TOKEN;
-  return child;
 }

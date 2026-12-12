@@ -1,138 +1,17 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { englishText, localText } from "../../i18n/text.ts";
 import type { AgentEvent, AgentSession, ApprovalAnswer, ApprovalAsk, SessionOptions } from "../types.ts";
-import {
-  firstMessage,
-  KIMI_PERMISSIONS,
-  KimiAdapter,
-  LOGIN_REQUIRED,
-  modelOptions,
-  toolActivity,
-} from "./adapter.ts";
+import { KIMI_PERMISSIONS, KimiAdapter, modelOptions } from "./adapter.ts";
+import { FAKE_KIMI } from "./fake-kimi.test-support.ts";
+import { LocalKimiService } from "./local-service.ts";
+import { toolActivity } from "./session.ts";
 
-const FAKE_KIMI = `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
-if (process.argv[2] !== "acp") process.exit(2);
-const storePath = process.cwd() + "/sessions.json";
-const load = () => { try { return JSON.parse(readFileSync(storePath, "utf8")); } catch { return {}; } };
-const save = (store) => writeFileSync(storePath, JSON.stringify(store));
-const out = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-const reply = (id, result) => out({ jsonrpc: "2.0", id, result });
-const fail = (id, code, message) => out({ jsonrpc: "2.0", id, error: { code, message } });
-const options = () => [
-  { type: "select", id: "model", currentValue: "kimi-code/default", options: [
-    { value: "kimi-code/default", name: "K2.8 Preview" },
-    { value: "kimi-code/k3", name: "K3", description: "Kimi K3" },
-  ] },
-  { type: "select", id: "thinking", currentValue: "max", options: [
-    { value: "low", name: "Thinking Low" }, { value: "high", name: "Thinking High" }, { value: "max", name: "Thinking Max" },
-  ] },
-  { type: "select", id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
-];
-let session = null;
-let promptId = null;
-let settings = {};
-let waiting = new Map();
-let nextServerId = 100;
-let buffer = "";
-const update = (update) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update } });
-const say = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-const end = (reason = "end_turn") => { reply(promptId, { stopReason: reason }); promptId = null; };
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  let index;
-  while ((index = buffer.indexOf("\\n")) >= 0) {
-    const line = buffer.slice(0, index); buffer = buffer.slice(index + 1); handle(JSON.parse(line));
-  }
-});
-process.stdin.on("end", () => process.exit(0));
-function ask(params, next) {
-  const id = nextServerId++; waiting.set(id, next);
-  out({ jsonrpc: "2.0", id, method: "session/request_permission", params });
-}
-function handle(message) {
-  if (message.method === undefined) {
-    const next = waiting.get(message.id); if (next) { waiting.delete(message.id); next(message.result.outcome); }
-    return;
-  }
-  const { id, method, params } = message;
-  switch (method) {
-    case "initialize": return reply(id, { protocolVersion: 1 });
-    case "session/new": {
-      if (process.env.FAKE_AUTH === "1") return fail(id, -32000, "Authentication required");
-      session = "s-" + Date.now() + "-" + Math.random().toString(36).slice(2);
-      const store = load(); store[session] = []; save(store);
-      return reply(id, { sessionId: session, configOptions: options(), modes: { currentModeId: "default" } });
-    }
-    case "session/resume": {
-      const store = load(); if (!store[params.sessionId]) return fail(id, -32002, "Session not found");
-      session = params.sessionId;
-      return reply(id, { configOptions: options(), modes: { currentModeId: "default" } });
-    }
-    case "session/set_config_option":
-      settings[params.configId] = params.value;
-      return reply(id, { configOptions: options() });
-    case "session/delete": {
-      const store = load();
-      if (!store[params.sessionId]) return fail(id, -32602, "Session not found");
-      delete store[params.sessionId]; save(store); return reply(id, {});
-    }
-    case "session/cancel":
-      if (promptId !== null) end("cancelled");
-      return;
-    case "session/prompt": return prompt(id, params.prompt[0].text);
-    default: return fail(id, -32601, "unknown");
-  }
-}
-const permissionOptions = [
-  { optionId: "approve_once", name: "Approve once", kind: "allow_once" },
-  { optionId: "approve_always", name: "Approve for this session", kind: "allow_always" },
-  { optionId: "reject", name: "Reject", kind: "reject_once" },
-];
-function prompt(id, text) {
-  promptId = id;
-  const store = load(); store[session].push(text); save(store);
-  const command = text.split("\\n").at(-1);
-  if (command === "state") { say(JSON.stringify({ session, settings, prompts: store[session] })); return end(); }
-  if (command === "tool") {
-    update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need a command" } });
-    say("Let me check");
-    update({ sessionUpdate: "tool_call", toolCallId: "t-1", title: "Bash", kind: "execute", status: "pending" });
-    update({ sessionUpdate: "tool_call_update", toolCallId: "t-1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: '{"command":"pwd"}' } }] });
-    ask({ sessionId: session, toolCall: { toolCallId: "t-1", title: "Bash", content: [{ type: "content", content: { type: "text", text: "Requesting approval to Running: pwd" } }] }, options: permissionOptions }, (outcome) => {
-      update({ sessionUpdate: "tool_call_update", toolCallId: "t-1", status: outcome.outcome === "selected" ? "completed" : "failed" });
-      say(outcome.outcome === "selected" ? outcome.optionId : "cancelled");
-      update({ sessionUpdate: "usage_update", used: 262144, size: 1048576 });
-      end();
-    });
-    return;
-  }
-  if (command === "read") {
-    update({ sessionUpdate: "tool_call", toolCallId: "r-1", title: "Read", kind: "read", status: "pending" });
-    update({ sessionUpdate: "tool_call_update", toolCallId: "r-1", title: "Reading /w/a.md", kind: "read", status: "in_progress", rawInput: { path: "/w/a.md" } });
-    return end();
-  }
-  if (command === "question") {
-    ask({ sessionId: session, toolCall: { toolCallId: "q-1", title: "AskUserQuestion" }, options: [
-      { optionId: "answer-a", name: "Choose A", kind: "allow_once" },
-      { optionId: "answer-b", name: "Choose B", kind: "allow_once" },
-      { optionId: "skip", name: "Skip", kind: "reject_once" },
-    ] }, (outcome) => { say(outcome.outcome); end(); });
-    return;
-  }
-  if (command === "hold") return say("working");
-  if (command === "unauthorized") { promptId = null; return fail(id, -32000, "Authentication required"); }
-  if (command === "refuse") { say("half"); return end("refusal"); }
-  if (command === "crash") { say("before crash"); return process.exit(3); }
-  say("echo:" + text); end();
-}
-`;
+const LOGIN_REQUIRED = localText("error.kimiLogin");
 
 type Approval = { ask: ApprovalAsk; signal: AbortSignal | undefined; resolve: (answer: ApprovalAnswer) => void };
 
@@ -141,13 +20,18 @@ async function setup(t: test.TestContext, env: Record<string, string> = {}): Pro
   const executable = path.join(cwd, "fake-kimi.mjs");
   await writeFile(executable, FAKE_KIMI, "utf8");
   await chmod(executable, 0o700);
+  await writeFile(path.join(cwd, "git"), "#!/bin/sh\necho .git/info/exclude\n", { mode: 0o700 });
+  env = { PATH: cwd + path.delimiter + process.env.PATH, HTTPS_PROXY: "", HTTP_PROXY: "", ALL_PROXY: "",
+    https_proxy: "", http_proxy: "", all_proxy: "", ...env };
+  const adapter = new KimiAdapter({ executable, stateDirectory: path.join(cwd, "state") });
   const saved = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries(env)) { saved.set(key, process.env[key]); process.env[key] = value; }
   t.after(async () => {
+    await adapter.close();
     for (const [key, value] of saved) value === undefined ? delete process.env[key] : process.env[key] = value;
     await rm(cwd, { recursive: true, force: true });
   });
-  return { adapter: new KimiAdapter({ executable }), cwd };
+  return { adapter, cwd };
 }
 
 function options(cwd: string, settings = { model: null, effort: null, permission: null } as SessionOptions["settings"], approvals: Approval[] = []): SessionOptions {
@@ -172,40 +56,50 @@ function endOf(events: AgentEvent[]): Extract<AgentEvent, { type: "end" }> {
 }
 
 async function waitFor(condition: () => boolean): Promise<void> {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 10));
+  const deadline = Date.now() + 5_000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, "Timed out waiting for Kimi");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
-test("catalog maps Kimi models and thinking levels without leaving its probe session", async (t) => {
+test("catalog maps Kimi models and thinking levels without creating a session", async (t) => {
   const { adapter, cwd } = await setup(t);
   assert.equal(adapter.kind, "kimi");
   assert.equal(adapter.closeAfterTurn, true);
   assert.deepEqual(Object.keys(adapter.features), ["models", "permissions", "usage", "deleteSession"]);
   assert.deepEqual(await adapter.features.models!(cwd), [
     { id: "kimi-code/default", label: "K2.8 Preview", description: "", efforts: ["low", "high", "max"], defaultEffort: "max" },
-    { id: "kimi-code/k3", label: "K3", description: "Kimi K3", efforts: ["low", "high", "max"], defaultEffort: "max" },
+    { id: "kimi-code/k3", label: "K3", description: "Kimi K3", efforts: ["low", "high"], defaultEffort: "high" },
   ]);
   assert.deepEqual(await adapter.features.permissions!(cwd), [...KIMI_PERMISSIONS]);
   assert.deepEqual(JSON.parse(await readFile(path.join(cwd, "sessions.json"), "utf8")), {});
 });
 
-test("new and resumed sessions apply settings and send group rules only once", async (t) => {
+test("group rules are appended to the native profile, never to user messages", async (t) => {
   const { adapter, cwd } = await setup(t);
   const settings = { model: "kimi-code/k3", effort: "high", permission: "ask" };
   const session = await adapter.startSession(options(cwd, settings));
   t.after(() => session.close());
   const id = session.nativeId!;
   const first = endOf(await drain(session, "hello"));
-  assert.equal(first.text, `echo:${firstMessage("GROUP RULES", "hello")}`);
+  assert.equal(first.text, "echo:hello");
   const state = JSON.parse(endOf(await drain(session, "state")).text);
-  assert.deepEqual(state.settings, { mode: "default", model: "kimi-code/k3", thinking: "high" });
-  assert.equal(state.prompts.filter((prompt: string) => prompt.includes("GROUP RULES")).length, 1);
+  const profile = state.settings.profile;
+  assert.match(profile, /^lanting-[a-f0-9]{24}$/u);
+  const content = await readFile(path.join(cwd, ".kimi-code", "agents", profile + ".md"), "utf8");
+  assert.ok(content.endsWith("${base_prompt}\n\nGROUP RULES\n"));
+  assert.deepEqual(state.settings, { profile, permission_mode: "manual", model: "kimi-code/k3", thinking: "high" });
+  assert.equal(state.prompts.filter((prompt: string) => prompt.includes("GROUP RULES")).length, 0);
   await session.close();
 
-  const resumed = await adapter.resumeSession(id, options(cwd, settings));
+  const resumed = await adapter.resumeSession(id, { ...options(cwd, { ...settings, effort: "low" }), systemPrompt: "changed" });
   t.after(() => resumed.close());
   const after = JSON.parse(endOf(await drain(resumed, "state")).text);
   assert.equal(after.session, id);
-  assert.equal(after.prompts.filter((prompt: string) => prompt.includes("GROUP RULES")).length, 1);
+  assert.equal(after.settings.profile, profile);
+  assert.equal(after.settings.thinking, "low");
+  assert.equal(after.prompts.filter((prompt: string) => prompt.includes("GROUP RULES")).length, 0);
 });
 
 test("drops thought chunks, streams text and tool activity, asks once, and records context usage", async (t) => {
@@ -225,7 +119,7 @@ test("drops thought chunks, streams text and tool activity, asks once, and recor
   assert.deepEqual(events.filter((event) => event.type === "activity.update"), [{
     type: "activity.update", toolCallId: "t-1", activity: { kind: "tool", toolName: "bash", detail: "pwd", toolCallId: "t-1" },
   }]);
-  assert.equal(endOf(events).text, "approve_once");
+  assert.equal(endOf(events).text, "approved");
   assert.deepEqual(await adapter.features.usage!({ nativeId: session.nativeId!, cwd, reason: "turn", session: async () => null }), [
     { kind: "context", percent: 25 },
   ]);
@@ -248,7 +142,7 @@ test("always approve and denial both select one-time options", async (t) => {
   const { adapter, cwd } = await setup(t);
   const auto = await adapter.startSession(options(cwd, { model: null, effort: null, permission: "always-approve" }));
   t.after(() => auto.close());
-  assert.equal(endOf(await drain(auto, "tool")).text, "approve_once");
+  assert.equal(endOf(await drain(auto, "tool")).text, "approved");
 
   const approvals: Approval[] = [];
   const ask = await adapter.startSession(options(cwd, { model: null, effort: null, permission: "ask" }, approvals));
@@ -256,7 +150,7 @@ test("always approve and denial both select one-time options", async (t) => {
   const turn = drain(ask, "tool");
   await waitFor(() => approvals.length === 1);
   approvals[0]!.resolve({ decision: "deny", message: "no" });
-  assert.equal(endOf(await turn).text, "reject");
+  assert.equal(endOf(await turn).text, "rejected");
 });
 
 test("cancels AskUserQuestion without showing approval or choosing an answer", async (t) => {
@@ -266,7 +160,8 @@ test("cancels AskUserQuestion without showing approval or choosing an answer", a
     const session = await adapter.startSession(options(cwd, { model: null, effort: null, permission }, approvals));
     t.after(() => session.close());
     const events = await drain(session, "question");
-    assert.equal(endOf(events).text, "cancelled");
+    assert.equal(endOf(events).outcome, "completed");
+    assert.deepEqual(JSON.parse(endOf(events).text), { first: { kind: "skipped" }, "q-97": { kind: "skipped" } });
     assert.equal(approvals.length, 0);
     assert.deepEqual(events.filter((event) => event.type === "activity").map((event) => event.activity), [{
       kind: "denied",
@@ -283,15 +178,20 @@ test("interrupts a turn and maps auth, early stops and crashes", async (t) => {
   const { adapter, cwd } = await setup(t);
   const session = await adapter.startSession(options(cwd));
   t.after(() => session.close());
-  const held = drain(session, "hold");
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  const held = session.send("hold")[Symbol.asyncIterator]();
+  assert.deepEqual((await held.next()).value, { type: "text", delta: "working" });
   await session.interrupt();
-  assert.deepEqual(endOf(await held), { type: "end", outcome: "interrupted", text: "working" });
+  assert.deepEqual((await held.next()).value, { type: "end", outcome: "interrupted", text: "working" });
+  assert.equal(endOf(await drain(session, "refuse")).outcome, "failed");
   const unauthorized = endOf(await drain(session, "unauthorized"));
   assert.equal(unauthorized.error, englishText(LOGIN_REQUIRED));
   assert.deepEqual(unauthorized.errorText, LOGIN_REQUIRED);
-  assert.equal(endOf(await drain(session, "refuse")).outcome, "failed");
-  assert.equal(endOf(await drain(session, "crash")).error, "The Kimi process exited.");
+  const second = await adapter.startSession(options(cwd));
+  assert.equal(endOf(await drain(second, "crash")).outcome, "failed");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const recovered = await adapter.resumeSession(second.nativeId!, options(cwd));
+  assert.equal(endOf(await drain(recovered, "hello")).text, "echo:hello");
+  await recovered.close();
 });
 
 test("deletes native sessions and rewrites login failure while opening", async (t) => {
@@ -303,24 +203,132 @@ test("deletes native sessions and rewrites login failure while opening", async (
   await adapter.features.deleteSession!(id, cwd);
   assert.deepEqual(JSON.parse(await readFile(path.join(cwd, "sessions.json"), "utf8")), {});
 
-  process.env.FAKE_AUTH = "1";
-  t.after(() => delete process.env.FAKE_AUTH);
+  await writeFile(path.join(cwd, "unauthorized"), "");
   await assert.rejects(adapter.startSession(options(cwd)), new RegExp(englishText(LOGIN_REQUIRED).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
 
-test("model and tool helpers tolerate incomplete ACP records", () => {
-  assert.deepEqual(modelOptions({ sessionId: "s", configOptions: [], modes: {} }), []);
-  assert.deepEqual(toolActivity({ title: "Read", rawInput: { path: "/x" } }), {
+test("model and tool helpers tolerate empty model lists and partial tool records", () => {
+  assert.deepEqual(modelOptions([]), []);
+  assert.deepEqual(toolActivity("Read", { path: "/x" }), {
     kind: "tool", toolName: "Read", detail: "/x",
   });
 });
 
 
 test("tool details include search patterns and their scope", () => {
-  assert.deepEqual(toolActivity({ title: "Grep", rawInput: { pattern: "tool_call", path: "src" } }), {
+  assert.deepEqual(toolActivity("Grep", { pattern: "tool_call", path: "src" }), {
     kind: "tool", toolName: "Grep", detail: "tool_call · src",
   });
-  assert.deepEqual(toolActivity({ title: "Glob", rawInput: { glob: "**/*.ts" } }), {
+  assert.deepEqual(toolActivity("Glob", { glob: "**/*.ts" }), {
     kind: "tool", toolName: "Glob", detail: "**/*.ts",
   });
+});
+
+async function starts(cwd: string): Promise<string[]> {
+  return (await readFile(path.join(cwd, "starts"), "utf8")).trim().split("\n").map((line) => line.split(" ")[0]!);
+}
+
+test("concurrent groups share a service and isolate profiles, approvals and cancellation", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const left: Approval[] = [];
+  const right: Approval[] = [];
+  const a = await adapter.startSession({ ...options(cwd, undefined, left), useProxy: false });
+  const turnA = drain(a, "tool");
+  await waitFor(() => left.length > 0);
+  const b = await adapter.startSession({ ...options(cwd, undefined, right), systemPrompt: "OTHER RULES", useProxy: true });
+  const turnB = drain(b, "tool");
+  await waitFor(() => right.length > 0);
+  await a.interrupt();
+  assert.equal(endOf(await turnA).outcome, "interrupted");
+  assert.equal(left[0]!.signal?.aborted, true);
+  assert.equal(right[0]!.signal?.aborted, false);
+  right[0]!.resolve({ decision: "allow", message: "" });
+  assert.equal(endOf(await turnB).text, "approved");
+  assert.deepEqual(await starts(cwd), ["direct"]);
+  const sessions = JSON.parse(await readFile(path.join(cwd, "sessions.json"), "utf8"));
+  assert.equal(Object.keys(sessions).length, 2);
+  assert.notEqual(sessions[a.nativeId!].settings.profile, sessions[b.nativeId!].settings.profile);
+  assert.equal((await readdir(path.join(cwd, ".kimi-code", "agents"))).length, 2);
+  assert.equal((await readFile(path.join(cwd, ".git/info/exclude"), "utf8")).trim(), "**/.kimi-code/agents/lanting-*.md");
+  await Promise.all([a.close(), b.close()]);
+});
+
+test("the second resident starts only on demand and proxy settings survive concurrent opens", async (t) => {
+  const { adapter, cwd } = await setup(t, { HTTPS_PROXY: "http://proxy.invalid" });
+  await assert.rejects(starts(cwd), { code: "ENOENT" });
+  const [a, b] = await Promise.all([adapter.startSession(options(cwd)), adapter.startSession({ ...options(cwd), useProxy: true })]);
+  assert.deepEqual(await starts(cwd), ["proxy"]);
+  await a.close();
+  await b.close();
+  const direct = await adapter.startSession({ ...options(cwd), useProxy: false });
+  assert.equal(JSON.parse(endOf(await drain(direct, "state")).text).proxy, "direct");
+  await direct.close();
+  await adapter.features.models!(cwd, true);
+  await adapter.features.models!(cwd, false);
+  assert.deepEqual(await starts(cwd), ["proxy", "direct"]);
+  assert.equal((await readdir(path.join(cwd, ".kimi-code", "agents"))).length, 1);
+});
+
+test("a failed socket ends only its own session and does not replay old turns", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const a = await adapter.startSession(options(cwd));
+  const b = await adapter.startSession(options(cwd));
+  assert.equal(endOf(await drain(a, "disconnect")).outcome, "failed");
+  assert.equal(endOf(await drain(b, "check")).text, "echo:check");
+  await b.close();
+});
+
+test("refuses to write group rules through a symlink", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  await symlink(cwd, path.join(cwd, ".kimi-code"));
+  await assert.rejects(adapter.startSession(options(cwd)), { code: "EEXIST" });
+  await assert.rejects(readdir(path.join(cwd, "agents")), { code: "ENOENT" });
+});
+
+test("a declined prompt fails without waiting for an event that will never arrive", { timeout: 15_000 }, async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const session = await adapter.startSession(options(cwd));
+  const end = endOf(await drain(session, "declined"));
+  assert.equal(end.outcome, "failed");
+  assert.match(end.error!, /did not accept/u);
+  await session.close();
+});
+
+test("closing a turn and resuming an abandoned session both clear only their own background work", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const a = await adapter.startSession(options(cwd));
+  const b = await adapter.startSession(options(cwd));
+  assert.equal(endOf(await drain(a, "background")).outcome, "completed");
+  assert.equal(endOf(await drain(b, "background")).outcome, "completed");
+  await a.close();
+  const cancellations = async () => (await readFile(path.join(cwd, "cancelled"), "utf8")).trim().split("\n");
+  assert.deepEqual(await cancellations(), [a.nativeId]);
+  // Simulate a missed close by opening another handle to B while work is still pending.
+  const resumed = await adapter.resumeSession(b.nativeId!, options(cwd));
+  assert.deepEqual(await cancellations(), [a.nativeId, b.nativeId]);
+  assert.equal(endOf(await drain(resumed, "hello")).text, "echo:hello");
+  await Promise.all([b.close(), resumed.close()]);
+  assert.deepEqual(await cancellations(), [a.nativeId, b.nativeId]);
+});
+
+test("two groups racing to replace a crashed resident launch and reap a single replacement", async (t) => {
+  const { adapter, cwd } = await setup(t);
+  const launch = t.mock.method(LocalKimiService, "start");
+  const a = await adapter.startSession(options(cwd));
+  const b = await adapter.startSession(options(cwd));
+  const old = await launch.mock.calls[0]!.result!;
+  assert.equal(endOf(await drain(a, "crash")).outcome, "failed");
+  await waitFor(() => !old.running);
+  const [left, right] = await Promise.all([a, b].map((s) => adapter.resumeSession(s.nativeId!, options(cwd))));
+  assert.ok(left && right);
+  assert.equal(launch.mock.callCount(), 2);
+  assert.deepEqual(await starts(cwd), ["direct", "direct"]);
+  assert.equal(endOf(await drain(left, "a")).text, "echo:a");
+  assert.equal(endOf(await drain(right, "b")).text, "echo:b");
+  await Promise.all([left.close(), right.close()]);
+  await adapter.close();
+  const replacement = await launch.mock.calls[1]!.result!;
+  assert.equal(replacement.running, false);
+  const pids = (await readFile(path.join(cwd, "starts"), "utf8")).trim().split("\n");
+  for (const line of pids) assert.throws(() => process.kill(Number(line.split(" ")[1]), 0), { code: "ESRCH" });
 });
