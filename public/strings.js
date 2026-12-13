@@ -585,6 +585,7 @@ window.lantingStrings = {
     en: { one: "{name}: {left} of {total} left, expires in 1 day", other: "{name}: {left} of {total} left, expires in {count} days" },
   },
   "usage.unknown": { zh: "未知", en: "unknown" },
+  "usage.monthly": { zh: "月", en: "Monthly" },
   "usage.days": { zh: "{count} 天", en: { one: "1 day", other: "{count} days" } },
   "usage.hours": { zh: "{count} 小时", en: { one: "1 hour", other: "{count} hours" } },
   "usage.minutes": { zh: "{count} 分钟", en: { one: "1 minute", other: "{count} minutes" } },

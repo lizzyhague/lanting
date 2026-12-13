@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import "./i18n.test-support.js";
+import { lantingI18n } from "./i18n.test-support.js";
 
 import {
   colorChoices,
@@ -172,6 +172,21 @@ test("usage text fills local times, shows only 未启动 before a session, and e
   );
   assert.deepEqual(usageTexts({ status: "unavailable" }, null), ["额度查询不可用", "最后回复时间不可用"]);
   assert.deepEqual(usageTexts(null, null), ["额度查询不可用", "最后回复时间不可用"]);
+});
+
+test("five-hour and monthly limits show remaining percentages in both languages", (t) => {
+  const choice = lantingI18n.get();
+  t.after(() => lantingI18n.set(choice));
+  const time = "2030-01-01T12:00:00Z";
+  const local = formatLocalTime(time);
+  const usage = { status: "ok", parts: [
+    { kind: "quota", window: { minutes: 300 }, left: 75, resetsAt: time },
+    { kind: "quota", window: { name: "Monthly" }, left: 80 },
+  ] };
+  lantingI18n.set("zh");
+  assert.deepEqual(usageTexts(usage, null).slice(0, 2), [`5 小时剩余 75.0%，${local} 重置`, "月剩余 80.0%"]);
+  lantingI18n.set("en");
+  assert.deepEqual(usageTexts(usage, null).slice(0, 2), [`5 hours: 75.0% left, resets ${local}`, "Monthly: 80.0% left"]);
 });
 
 test("display time zone defaults to Shanghai, persists valid choices, and rejects unknown zones", () => {

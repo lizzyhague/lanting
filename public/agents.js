@@ -199,6 +199,7 @@ function creditAmount(value) {
 
 function usageWindowText(window) {
   const minutes = window.minutes;
+  if (minutes === undefined && window.name === "Monthly") return t("usage.monthly");
   const duration = minutes === undefined ? "" : minutes % 1440 === 0
     ? t("usage.days", { count: minutes / 1440 })
     : minutes % 60 === 0 ? t("usage.hours", { count: minutes / 60 }) : t("usage.minutes", { count: minutes });
