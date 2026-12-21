@@ -13,14 +13,23 @@ function deferred() {
 class Element {
   children = [];
   className = "";
+  height = 20;
   scrollTop = 0;
   parent = null;
-  get scrollHeight() { return this.children.length * 20; }
-  append(...items) { for (const item of items) { item.parent = this; this.children.push(item); } }
-  prepend(...items) { for (const item of items) item.parent = this; this.children.unshift(...items); }
-  replaceChildren(...items) { this.children = []; this.append(...items); }
+  get scrollHeight() { return this.children.reduce((height, item) => height + item.height, 0); }
+  mutate(change) {
+    const anchor = this.beforeChange?.();
+    change();
+    this.afterChange?.(anchor);
+  }
+  append(...items) { this.mutate(() => { for (const item of items) { item.parent = this; this.children.push(item); } }); }
+  prepend(...items) { this.mutate(() => { for (const item of items) item.parent = this; this.children.unshift(...items); }); }
+  replaceChildren(...items) { this.mutate(() => { this.children = []; this.append(...items); }); }
   querySelector(name) { return this.children.find((item) => `.${item.className}` === name); }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter((item) => item !== this); }
+  remove() {
+    const parent = this.parent;
+    if (parent) parent.mutate(() => { parent.children = parent.children.filter((item) => item !== this); this.parent = null; });
+  }
   addEventListener() {}
 }
 function entry(seq, from = { role: "host" }, text = String(seq)) { return { seq, from, text }; }
@@ -29,12 +38,46 @@ function snapshot(id = "a") {
     hasMore: true, oldestSeq: 41, remainingCount: 40, lastReplyAtByAgent: { ai: "earlier" },
     round: { speaking: "ai", text: "initial", activities: [] }, compaction: null, approvals: [], usage: null };
 }
-function harness(t) {
+function harness(t, { nativeAnchoring = false, smooth = false } = {}) {
   const sent = [];
   const notices = [];
   const container = new Element();
   const timeline = new Element();
-  Object.defineProperty(timeline, "scrollHeight", { get: () => container.scrollHeight });
+  let top = 0;
+  let pendingScroll;
+  let live = null;
+  timeline.clientHeight = 40;
+  Object.defineProperties(timeline, {
+    scrollHeight: { get: () => container.scrollHeight + (live?.height ?? 0) },
+    scrollTop: {
+      get: () => top,
+      set: (value) => { if (smooth) pendingScroll = value; else top = value; },
+    },
+  });
+  timeline.getBoundingClientRect = () => ({ top: 100, bottom: 100 + timeline.clientHeight });
+  timeline.querySelectorAll = () => [...container.children.filter((node) => node.seq !== undefined), ...(live ? [live] : [])];
+  timeline.contains = (node) => container.children.includes(node) || node === live;
+  timeline.scrollTo = (options) => { assert.equal(options.behavior, "instant"); top = options.top; pendingScroll = undefined; };
+  const visible = () => {
+    const node = timeline.querySelectorAll().find((item) => {
+      const rect = item.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > 100 && rect.top < 100 + timeline.clientHeight;
+    });
+    return node ? { node, offset: node.getBoundingClientRect().top } : null;
+  };
+  container.beforeChange = () => nativeAnchoring ? visible() : null;
+  container.afterChange = (anchor) => {
+    if (anchor && timeline.contains(anchor.node)) top += anchor.node.getBoundingClientRect().top - anchor.offset;
+  };
+  const entryElement = (data) => {
+    const node = Object.assign(new Element(), { seq: data.seq });
+    node.getBoundingClientRect = () => {
+      const offset = node === live ? container.scrollHeight
+        : container.children.slice(0, container.children.indexOf(node)).reduce((height, item) => height + item.height, 0);
+      return { top: 100 + offset - top, bottom: 100 + offset - top + node.height, height: node.height };
+    };
+    return node;
+  };
   const state = { generation: 1, groupOpenNumber: 0, historyRequestNumber: 0, nextRequestId: 1,
     pending: new Map(), groups: new Map([["a", snapshot().group], ["b", snapshot("b").group]]),
     currentGroupId: "a", current: null, openingGroupId: null, drafts: ["draft"], socket: { readyState: 1, send: (data) => sent.push(JSON.parse(data)) } };
@@ -42,9 +85,13 @@ function harness(t) {
     WebSocket: { OPEN: 1 }, console, t: (key) => key, localText: (_text, fallback) => fallback,
     errorMessage: (error) => error.message, showNotice: (message) => notices.push(message),
     withDeadline: (approval) => approval,
-    document: { createElement: () => new Element(), getElementById: () => container },
+    document: { createElement: () => {
+      const node = new Element();
+      Object.defineProperty(node, "textContent", { set: (value) => { node.height = value === "history.loading" ? 32 : 20; } });
+      return node;
+    }, getElementById: () => container },
     elements: { timeline, directorySelect: { value: "demo" }, composerStatus: {}, groupEmpty: {}, groupView: {}, groupTitle: new Element(), groupMembers: new Element() },
-    entryElement: (data) => Object.assign(new Element(), { seq: data.seq }),
+    entryElement,
   });
   for (const name of ["renderGroupList", "renderHeader", "renderTimeline", "renderApprovals", "renderCallPicks", "renderComposer", "resizeComposer", "renderUsage", "renderLive", "closePopovers", "renderDrafts", "closeMobileSidebar", "openMobileSidebar", "applySettings", "brandWordmark", "appendEntry", "captureTimelineAnchor", "restoreTimelineAnchor"]) context[name] = () => {};
   context.brandWordmark = () => new Element();
@@ -57,7 +104,11 @@ function harness(t) {
   ].join("\n"), context);
   t.after(() => context.rejectPending(new Error("test ended")));
   const respond = (request, data) => context.handleSocketMessage(JSON.stringify({ type: "response", requestId: request.requestId, ok: true, data }));
-  return { context, state, sent, container, timeline, notices, respond };
+  return { context, state, sent, container, timeline, notices, respond, visible, entryElement,
+    scroll: (value) => { top = value; },
+    get pendingScroll() { return pendingScroll; },
+    addLive() { live = entryElement({}); live.height = 120; return live; },
+  };
 }
 
 test("restoration replays only events after the snapshot while metadata is pending", async (t) => {
@@ -118,7 +169,7 @@ test("restoring a group archived in metadata closes it and discards buffered eve
 test("history prepends without duplicates, preserves scroll position and allows retry", async (t) => {
   const h = harness(t);
   h.state.current = { ...snapshot(), loadingHistory: false };
-  h.container.append(Object.assign(new Element(), { seq: 41 }));
+  h.container.append(h.entryElement(entry(41)));
   h.context.renderHistoryButton();
   h.timeline.scrollTop = 7;
   const height = h.timeline.scrollHeight;
@@ -134,6 +185,112 @@ test("history prepends without duplicates, preserves scroll position and allows 
   await failed;
   assert.equal(h.state.current.loadingHistory, false);
   assert.deepEqual(h.notices, ["failed"]);
+});
+
+function prepareHistory(h) {
+  h.state.current = { ...snapshot(), transcript: Array.from({ length: 6 }, (_, i) => entry(41 + i)), loadingHistory: false };
+  h.container.append(...h.state.current.transcript.map(h.entryElement));
+  h.context.renderHistoryButton();
+  h.scroll(7);
+}
+
+for (const nativeAnchoring of [false, true]) {
+  for (const smooth of [false, true]) {
+    test(`history keeps the visible entry fixed (browser anchoring ${nativeAnchoring}, smooth ${smooth})`, async (t) => {
+      const h = harness(t, { nativeAnchoring, smooth });
+      prepareHistory(h);
+      const before = h.visible();
+      const loading = h.context.loadEarlierHistory();
+      assert.equal(before.node.getBoundingClientRect().top, before.offset, "loading label must not move the entry");
+      h.respond(h.sent[0], { entries: [entry(39), entry(40)], hasMore: true, remainingCount: 38, oldestSeq: 39 });
+      await loading;
+      assert.equal(before.node.getBoundingClientRect().top, before.offset);
+      assert.equal(h.pendingScroll, undefined, "history correction must not animate");
+      assert.equal(h.state.current.loadingHistory, false);
+    });
+  }
+}
+
+test("history preserves the current reading position after scrolling and receiving a new entry while waiting", async (t) => {
+  const h = harness(t, { nativeAnchoring: true, smooth: true });
+  prepareHistory(h);
+  const loading = h.context.loadEarlierHistory();
+  h.scroll(65);
+  h.state.current.transcript.push(entry(47));
+  h.container.append(h.entryElement(entry(47)));
+  const before = h.visible();
+  assert.ok(before.offset < 100);
+  h.respond(h.sent[0], { entries: [entry(39), entry(40)], hasMore: true, remainingCount: 38, oldestSeq: 39 });
+  await loading;
+  assert.equal(before.node.getBoundingClientRect().top, before.offset);
+  assert.equal(h.pendingScroll, undefined);
+  assert.equal(h.state.current.transcript.at(-1).seq, 47);
+});
+
+test("loading the last page preserves the visible entry when the history button disappears", async (t) => {
+  const h = harness(t, { nativeAnchoring: true, smooth: true });
+  prepareHistory(h);
+  const before = h.visible();
+  const loading = h.context.loadEarlierHistory();
+  h.respond(h.sent[0], { entries: [entry(39), entry(40)], hasMore: false, remainingCount: 0, oldestSeq: 39 });
+  await loading;
+  assert.equal(before.node.getBoundingClientRect().top, before.offset);
+  assert.equal(h.container.querySelector(".load-more-history"), undefined);
+  assert.equal(h.pendingScroll, undefined);
+});
+
+test("history ignores zero-height entries when capturing the visible position", async (t) => {
+  const h = harness(t, { smooth: true });
+  prepareHistory(h);
+  h.container.children.find((node) => node.seq === 41).height = 0;
+  const before = h.visible();
+  assert.equal(before.node.seq, 42);
+  const loading = h.context.loadEarlierHistory();
+  h.respond(h.sent[0], { entries: [entry(40)], hasMore: true, remainingCount: 39, oldestSeq: 40 });
+  await loading;
+  assert.equal(before.node.getBoundingClientRect().top, before.offset);
+});
+
+test("history preserves a visible live reply near the bottom without a saved entry in view", async (t) => {
+  const h = harness(t, { nativeAnchoring: true, smooth: true });
+  prepareHistory(h);
+  const live = h.addLive();
+  h.scroll(h.timeline.scrollHeight - h.timeline.clientHeight);
+  const before = h.visible();
+  assert.equal(before.node, live);
+  const loading = h.context.loadEarlierHistory();
+  h.respond(h.sent[0], { entries: [entry(40)], hasMore: true, remainingCount: 39, oldestSeq: 40 });
+  await loading;
+  assert.equal(live.getBoundingClientRect().top, before.offset);
+  assert.equal(h.pendingScroll, undefined);
+});
+
+test("history with no visible entry preserves the scroll offset without animation", async (t) => {
+  const h = harness(t, { smooth: true });
+  h.state.current = { ...snapshot(), loadingHistory: false };
+  h.context.renderHistoryButton();
+  const loading = h.context.loadEarlierHistory();
+  h.respond(h.sent[0], { entries: [entry(40)], hasMore: true, remainingCount: 39, oldestSeq: 40 });
+  await loading;
+  assert.equal(h.timeline.scrollTop, 0);
+  assert.equal(h.pendingScroll, undefined);
+});
+
+test("a failed history request preserves the visible entry and leaves the button retryable", async (t) => {
+  const h = harness(t, { nativeAnchoring: true, smooth: true });
+  prepareHistory(h);
+  const before = h.visible();
+  const failed = h.context.loadEarlierHistory();
+  h.context.handleSocketMessage(JSON.stringify({ type: "response", requestId: h.sent[0].requestId, ok: false, error: { message: "offline" } }));
+  await failed;
+  assert.equal(before.node.getBoundingClientRect().top, before.offset);
+  assert.equal(h.state.current.loadingHistory, false);
+  assert.deepEqual(h.notices, ["offline"]);
+  const retry = h.context.loadEarlierHistory();
+  h.respond(h.sent.at(-1), { entries: [entry(40)], hasMore: true, remainingCount: 39, oldestSeq: 40 });
+  await retry;
+  assert.equal(before.node.getBoundingClientRect().top, before.offset);
+  assert.equal(h.sent.length, 2);
 });
 
 for (const change of ["generation", "snapshot"]) {

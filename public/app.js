@@ -1478,6 +1478,26 @@ function renderHistoryButton(container = document.getElementById("timeline-entri
   container.prepend(button);
 }
 
+function preserveHistoryPosition(change) {
+  const timeline = elements.timeline;
+  const bounds = timeline.getBoundingClientRect();
+  const scrollTop = timeline.scrollTop;
+  const anchor = [...timeline.querySelectorAll("article[data-seq], #timeline-live > article")].find((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
+  });
+  const offset = anchor ? anchor.getBoundingClientRect().top - bounds.top : 0;
+  try {
+    change();
+  } finally {
+    // Measure the remaining displacement after any browser scroll anchoring.
+    const top = anchor && timeline.contains(anchor)
+      ? timeline.scrollTop + anchor.getBoundingClientRect().top - timeline.getBoundingClientRect().top - offset
+      : scrollTop;
+    timeline.scrollTo({ top, behavior: "instant" });
+  }
+}
+
 async function loadEarlierHistory() {
   const current = state.current;
   if (!current?.hasMore || current.loadingHistory) return;
@@ -1487,31 +1507,29 @@ async function loadEarlierHistory() {
   const valid = () => generation === state.generation && number === state.historyRequestNumber &&
     state.current === current && current.oldestSeq === beforeSeq;
   current.loadingHistory = true;
-  renderHistoryButton();
+  preserveHistoryPosition(renderHistoryButton);
   try {
     const page = await request("group.history", { groupId: current.group.id, beforeSeq });
     if (!valid()) return;
     const seen = new Set(current.transcript.map((entry) => entry.seq));
     const entries = page.entries.filter((entry) => entry.seq < beforeSeq && !seen.has(entry.seq));
-    const timeline = elements.timeline;
-    const height = timeline.scrollHeight;
-    const top = timeline.scrollTop;
-    current.transcript.unshift(...entries);
-    const container = document.getElementById("timeline-entries");
-    container.querySelector(".load-more-history")?.remove();
-    container.prepend(...entries.map(entryElement));
-    current.hasMore = page.hasMore;
-    current.remainingCount = page.remainingCount;
-    current.oldestSeq = page.oldestSeq;
-    current.loadingHistory = false;
-    renderHistoryButton();
-    timeline.scrollTop = top + timeline.scrollHeight - height;
+    preserveHistoryPosition(() => {
+      current.transcript.unshift(...entries);
+      const container = document.getElementById("timeline-entries");
+      container.querySelector(".load-more-history")?.remove();
+      container.prepend(...entries.map(entryElement));
+      current.hasMore = page.hasMore;
+      current.remainingCount = page.remainingCount;
+      current.oldestSeq = page.oldestSeq;
+      current.loadingHistory = false;
+      renderHistoryButton();
+    });
   } catch (error) {
     if (valid()) showNotice(errorMessage(error), "error");
   } finally {
     if (generation === state.generation && state.current === current && number === state.historyRequestNumber) {
       current.loadingHistory = false;
-      renderHistoryButton();
+      preserveHistoryPosition(renderHistoryButton);
     }
   }
 }
