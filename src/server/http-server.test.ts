@@ -30,6 +30,7 @@ async function startServer(t: test.TestContext, options: Partial<WebServerOption
     '<!doctype html><html><head><script src="/app.js"></script></head><body>lanting</body></html>');
   await writeFile(path.join(webRoot, "view.html"),
     '<!doctype html><html><head><script src="/theme.js"></script><script type="module" src="/viewer.js"></script><link href="/viewer.css" rel="stylesheet"></head></html>');
+  await writeFile(path.join(webRoot, "composer-attachments.js"), "");
   await writeFile(path.join(webRoot, "app.js"), "console.log('app');\n");
   await writeFile(path.join(webRoot, "agents.js"), "export const agents = [];\n");
   await writeFile(path.join(webRoot, "boot.js"), "");
@@ -307,6 +308,7 @@ test("raw serves only caged Markdown and images with authentication and sandbox 
     "/viewer.css",
     "/theme.js",
     "/agents.js",
+    "/composer-attachments.js",
     "/confirm-dialog.js",
     "/notice.js",
     "/selection-bar.js",

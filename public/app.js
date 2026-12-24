@@ -1,3 +1,4 @@
+import { createComposerAttachmentsController } from "./composer-attachments.js";
 import { toggleMember } from "./call-order.js";
 import {
   colorChoices,
@@ -48,9 +49,6 @@ const DIRECTORY_KEY = "lanting.directory";
 const SIDEBAR_COLLAPSED_KEY = "lanting.sidebar-collapsed";
 /** Within this many pixels of the bottom, new content auto-scrolls to the bottom; scrolling up is left alone. */
 const STICK_TO_BOTTOM_PX = 80;
-/** Matches ai-remote-upload's limit. */
-const MAX_UPLOAD_BYTES = 25 * 1_048_576;
-const MAX_MESSAGE_ATTACHMENTS = 100;
 const GROUP_SELECTION_VIEWS = Object.freeze({
   groups: { actions: [
     { id: "archive", labelKey: "selection.archive", doneKey: "selection.doneArchive", icon: "archive" },
@@ -245,8 +243,6 @@ const state = {
   settingsNameDrafts: new Map(),
   /** Current field errors per AI, keyed by internal id. */
   settingsErrors: new Map(),
-  /** Attachments pending in the current group's input: { localId, name, status: uploading|done|failed, attachment, error } */
-  drafts: [],
   createBusy: false,
   /** Which list the sidebar shows: groups (recent), archived, or trash. */
   listView: "groups",
@@ -290,6 +286,20 @@ const noticeController = createNoticeController({
   textElement: elements.noticeText,
   actionButton: elements.noticeActionButton,
   closeButton: elements.noticeCloseButton,
+});
+const attachmentController = createComposerAttachmentsController({
+  input: elements.fileInput,
+  list: elements.attachmentList,
+  composer: elements.composer,
+  messageInput: elements.messageInput,
+  context: () => ({
+    authenticated: state.authenticated,
+    groupId: state.hasAuthenticatedOnce ? (state.current?.group.id ?? state.currentGroupId) : null,
+  }),
+  onWarning: (message) => showNotice(message, "warning"),
+  onChange: renderComposer,
+  request,
+  errorMessage,
 });
 const selectionBar = createSelectionBar({
   container: elements.selectionHeading,
@@ -348,6 +358,7 @@ async function connect(token) {
   const generation = ++state.generation;
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = null;
+  state.authenticated = false;
   rejectPending(new Error(t("connection.reestablished")));
 
   if (state.socket) {
@@ -356,7 +367,6 @@ async function connect(token) {
     state.socket = null;
   }
 
-  state.authenticated = false;
   elements.connectButton.disabled = true;
   setLoginStatus(t("login.connecting"), "progress");
   setConnectionStatus("connecting", "connection.connecting");
@@ -437,6 +447,7 @@ async function connect(token) {
       const failure = results.find((result) => result.status === "rejected");
       if (failure) throw failure.reason;
       setConnectionStatus("connected", "connection.connected");
+      void attachmentController.flushQueued();
     } catch (error) {
       if (generation !== state.generation) return;
       setLoginStatus(errorMessage(error), "error");
@@ -492,6 +503,7 @@ function requireLogin(generation) {
   state.reconnectTimer = null;
   const socket = state.socket;
   state.socket = null;
+  attachmentController.clear();
   rejectPending(new Error(t("login.required")));
   socket?.close();
   elements.connectButton.disabled = false;
@@ -1199,8 +1211,7 @@ async function openGroup(groupId, { keepPane = false, beforeApply, restoring = f
     elements.composerStatus.textContent = "";
     closePopovers();
     // Attachments belong to a group; unsent ones are cleared when switching groups.
-    state.drafts = [];
-    renderDrafts();
+    attachmentController.clear();
   }
 
   elements.groupEmpty.hidden = true;
@@ -1245,6 +1256,7 @@ function closeGroup() {
   void request("group.unsubscribe", { groupId: state.currentGroupId }).catch(() => {});
   state.currentGroupId = null;
   state.current = null;
+  attachmentController.clear();
   closePopovers();
   elements.groupView.hidden = true;
   elements.groupEmpty.hidden = false;
@@ -1869,7 +1881,7 @@ function renderComposer() {
   elements.taskButton.disabled = canInterrupt
     ? !state.authenticated || state.interrupting
     : busy || state.sending || state.savingOrder || !state.authenticated ||
-      state.callOrder.length === 0 || state.drafts.some((draft) => draft.status === "uploading");
+      state.callOrder.length === 0 || attachmentController.hasUnfinished();
 }
 
 elements.composer.addEventListener("submit", (event) => {
@@ -1890,19 +1902,20 @@ elements.messageInput.addEventListener("input", resizeComposer);
 async function send() {
   const current = state.current;
   const text = elements.messageInput.value;
-  const attachmentIds = state.drafts.filter((draft) => draft.status === "done").map((draft) => draft.attachment.id);
+  const attachments = attachmentController.ready();
+  const attachmentIds = attachments.map((attachment) => attachment.id);
   if (!current || (!text.trim() && attachmentIds.length === 0) ||
       elements.taskButton.dataset.action !== "send" || elements.taskButton.disabled) return;
   state.sending = true;
+  attachmentController.consumeReady();
   renderComposer();
   elements.composerStatus.textContent = "";
   try {
     await request("round.start", { groupId: current.group.id, text, order: state.callOrder, attachmentIds });
     elements.messageInput.value = "";
     resizeComposer();
-    state.drafts = state.drafts.filter((draft) => draft.status !== "done");
-    renderDrafts();
   } catch (error) {
+    if (state.currentGroupId === current.group.id) attachmentController.restore(attachments);
     elements.composerStatus.textContent = errorMessage(error);
   } finally {
     state.sending = false;
@@ -2003,9 +2016,9 @@ function renderPlusMenu() {
   // Hidden, not grayed out, when no member can be chosen.
   const usageItem = usageMembers.length > 0 ? submenuItem(t("plus.usage"), "usage") : null;
   const exportItem = submenuItem(t("plus.export"), "export");
-  const attachItem = menuItem(t("plus.attach"), null, !state.authenticated, () => {
+  const attachItem = menuItem(t("plus.attach"), null, !attachmentController.canChoose(), () => {
     closePopovers();
-    elements.fileInput.click();
+    attachmentController.choose();
   });
   elements.plusMenu.replaceChildren(
     ...[attachItem, compactItem, settingsItem, usageItem, exportItem].filter(Boolean),
@@ -2631,7 +2644,7 @@ window.addEventListener("lanting-languagechange", () => {
     renderApprovals();
     renderCallPicks();
     renderComposer();
-    renderDrafts();
+    attachmentController.relabel();
     renderAgentPanel();
   }
   if (elements.settingsDialog.open) renderSettingsDialog();
@@ -3174,183 +3187,6 @@ function setSettingsError(error, fallbackAgentId, fallbackField) {
   }
 }
 
-/* ---------- Attachments ---------- */
-
-let nextDraftId = 1;
-
-function canAddAttachments() {
-  return state.authenticated && Boolean(state.current);
-}
-
-function addAttachmentFiles(files) {
-  if (!canAddAttachments()) return;
-  const current = state.current;
-  const available = Math.max(0, MAX_MESSAGE_ATTACHMENTS - state.drafts.length);
-  const accepted = Array.from(files).slice(0, available).map((file) => {
-    const error = file.size > MAX_UPLOAD_BYTES ? t("attach.tooLarge") : "";
-    const draft = { localId: nextDraftId++, name: file.name, status: error ? "failed" : "uploading", attachment: null, error };
-    return { file, draft };
-  });
-  state.drafts.push(...accepted.map(({ draft }) => draft));
-  renderDrafts();
-  renderComposer();
-  if (files.length > available) {
-    elements.composerStatus.textContent = t("attach.tooMany", { max: MAX_MESSAGE_ATTACHMENTS });
-  }
-  for (const { file, draft } of accepted) {
-    if (!draft.error) void upload(current, draft, file);
-  }
-}
-
-elements.fileInput.addEventListener("change", () => {
-  const files = [...(elements.fileInput.files ?? [])];
-  elements.fileInput.value = "";
-  addAttachmentFiles(files);
-});
-
-function clearAttachmentDrag() {
-  elements.composer.classList.remove("file-drag-over");
-  elements.composer.removeAttribute("data-drop-label");
-}
-
-function isFileDrag(event) {
-  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
-}
-
-for (const name of ["dragenter", "dragover"]) {
-  elements.composer.addEventListener(name, (event) => {
-    if (!isFileDrag(event) || !canAddAttachments()) {
-      clearAttachmentDrag();
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    elements.composer.classList.add("file-drag-over");
-    elements.composer.setAttribute("data-drop-label", t("attach.dropHere"));
-  });
-}
-elements.composer.addEventListener("dragleave", (event) => {
-  if (!elements.composer.contains(event.relatedTarget)) clearAttachmentDrag();
-});
-elements.composer.addEventListener("drop", (event) => {
-  event.preventDefault();
-  clearAttachmentDrag();
-  if (!canAddAttachments()) return;
-  const transfer = event.dataTransfer;
-  const files = [];
-  let folders = false;
-  let unsupported = false;
-  // Entry access is synchronous: browsers protect the drag data after this event.
-  if (transfer?.items?.length) {
-    for (const item of transfer.items) {
-      if (item.kind !== "file") {
-        unsupported = true;
-        continue;
-      }
-      if (item.webkitGetAsEntry?.()?.isDirectory) {
-        folders = true;
-        continue;
-      }
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
-  } else {
-    files.push(...(transfer?.files ?? []));
-    unsupported = files.length === 0;
-  }
-  addAttachmentFiles(files);
-  const notices = [];
-  if (folders) notices.push(t("attach.noFolders"));
-  if (unsupported && files.length === 0 && !folders) notices.push(t("attach.noWebContent"));
-  if (notices.length) {
-    elements.composerStatus.textContent = [elements.composerStatus.textContent, ...notices].filter(Boolean).join(" ");
-  }
-});
-
-// A drop anywhere else must never navigate away from the conversation.
-document.addEventListener("dragover", (event) => {
-  event.preventDefault();
-  if (!canAddAttachments()) clearAttachmentDrag();
-});
-document.addEventListener("drop", (event) => {
-  event.preventDefault();
-  clearAttachmentDrag();
-});
-document.addEventListener("dragend", clearAttachmentDrag);
-document.addEventListener("dragleave", (event) => {
-  if (!event.relatedTarget) clearAttachmentDrag();
-});
-window.addEventListener("blur", clearAttachmentDrag);
-
-elements.messageInput.addEventListener("paste", (event) => {
-  const files = Array.from(event.clipboardData?.files ?? []);
-  if (!files.length || !canAddAttachments()) return;
-  event.preventDefault();
-  const now = new Date();
-  const pad = (value) => String(value).padStart(2, "0");
-  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  addAttachmentFiles(files.map((file, index) => {
-    if (!/^image\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(file.name) || !file.type.startsWith("image/")) return file;
-    const extension = file.name.split(".").pop().toLowerCase();
-    const suffix = files.length > 1 ? `-${index + 1}` : "";
-    return new File([file], `screenshot-${stamp}${suffix}.${extension}`, { type: file.type, lastModified: file.lastModified });
-  }));
-});
-
-/** First request a ticket over the WebSocket, then send the file as-is to the backend, which forwards it to ai-remote-upload. */
-async function upload(current, draft, file) {
-  try {
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error(t("attach.tooLarge"));
-    const { ticket } = await request("attachment.ticket", {
-      groupId: current.group.id,
-      originalName: file.name,
-      declaredMime: file.type,
-      expectedSize: file.size,
-    });
-    const response = await fetch("/attachments/upload", {
-      method: "POST",
-      headers: { "x-upload-ticket": ticket, "content-type": "application/octet-stream" },
-      body: file,
-      cache: "no-store",
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(localText(result.error?.text, result.error?.message ?? t("attach.uploadFailed")));
-    draft.status = "done";
-    draft.attachment = result.attachment;
-  } catch (error) {
-    draft.status = "failed";
-    draft.error = errorMessage(error);
-  }
-  if (state.current !== current) return;
-  renderDrafts();
-  renderComposer();
-}
-
-function renderDrafts() {
-  elements.attachmentList.hidden = state.drafts.length === 0;
-  elements.attachmentList.replaceChildren(...state.drafts.map((draft) => {
-    const chip = document.createElement("span");
-    chip.className = `attachment-chip draft ${draft.status}`;
-    const labelKey = { uploading: "attach.chipUploading", failed: "attach.chipFailed" }[draft.status];
-    chip.textContent = labelKey ? t(labelKey, { name: draft.name }) : draft.name;
-    if (draft.error) chip.title = draft.error;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "chip-remove";
-    remove.textContent = "×";
-    remove.setAttribute("aria-label", t("attach.remove", { name: draft.name }));
-    remove.addEventListener("click", () => {
-      state.drafts = state.drafts.filter((item) => item !== draft);
-      renderDrafts();
-      renderComposer();
-    });
-    chip.append(remove);
-    return chip;
-  }));
-  const failed = state.drafts.find((draft) => draft.status === "failed");
-  if (failed) elements.composerStatus.textContent = t("attach.failedStatus", { name: failed.name, error: failed.error });
-}
-
 /* ---------- Rename ---------- */
 
 /** The group may change after the dialog opens; submit always renames the group captured when the dialog opened. */
@@ -3444,7 +3280,7 @@ function setLoginStatus(text, tone = null) {
 }
 
 function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
+  return error instanceof Error ? localText(error.text, error.message) : String(error);
 }
 
 function stateGet(key) {

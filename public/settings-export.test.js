@@ -134,19 +134,20 @@ function harness({ directories = ["one", "two", "three"], exportDirectories = di
     savingExportDefault: false, savingExportDirectories: new Set(),
     settingsErrors: new Map(), settingsNameDrafts: new Map(), expandedSettingsAgents: new Set(), settingsCatalogs: new Map(),
     openColorAgentId: null, selectedAgentId: null, current: null,
-    plusLevel: "root", groups: new Map(), callOrder: [], drafts: [],
+    plusLevel: "root", groups: new Map(), callOrder: [],
   };
   const requests = [];
   const pending = [];
   const windowListeners = {};
   const context = vm.createContext({
     elements, state, document, t,
+    attachmentController: { canChoose: () => true, choose() {}, hasUnfinished: () => false, relabel() {} },
     byId: (id) => ids.get(id),
     window: { addEventListener: (name, listener) => { windowListeners[name] = listener; } },
     closeSettingsColorPicker() { state.openColorAgentId = null; },
     closeAgentPanel() { state.openAgent = null; elements.agentPanel.hidden = true; },
     positionPlusSubmenu() {}, usageCandidates,
-    renderHeader() {}, renderCallPicks() {}, renderAgentPanel() {}, renderTimeline() {}, renderApprovals() {}, renderDrafts() {},
+    renderHeader() {}, renderCallPicks() {}, renderAgentPanel() {}, renderTimeline() {}, renderApprovals() {},
     loadAvailableSettingsCatalogs() {}, updateSettingsActions() {}, renderCreateForm() {}, renderGroupList() {},
     loadDisplayTimezone: () => "device", selectionBar: { relabel() {} },
     settingsCatalogKey: (id) => id,

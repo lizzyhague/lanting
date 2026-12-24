@@ -80,8 +80,9 @@ function harness(t, { nativeAnchoring = false, smooth = false } = {}) {
   };
   const state = { generation: 1, groupOpenNumber: 0, historyRequestNumber: 0, nextRequestId: 1,
     pending: new Map(), groups: new Map([["a", snapshot().group], ["b", snapshot("b").group]]),
-    currentGroupId: "a", current: null, openingGroupId: null, drafts: ["draft"], socket: { readyState: 1, send: (data) => sent.push(JSON.parse(data)) } };
-  const context = vm.createContext({ state, setTimeout, clearTimeout, REQUEST_TIMEOUT_MS: 1000,
+    currentGroupId: "a", current: null, openingGroupId: null, socket: { readyState: 1, send: (data) => sent.push(JSON.parse(data)) } };
+  let attachmentClears = 0;
+  const context = vm.createContext({ attachmentController: { clear() { attachmentClears++; } }, state, setTimeout, clearTimeout, REQUEST_TIMEOUT_MS: 1000,
     WebSocket: { OPEN: 1 }, console, t: (key) => key, localText: (_text, fallback) => fallback,
     errorMessage: (error) => error.message, showNotice: (message) => notices.push(message),
     withDeadline: (approval) => approval,
@@ -93,7 +94,7 @@ function harness(t, { nativeAnchoring = false, smooth = false } = {}) {
     elements: { timeline, directorySelect: { value: "demo" }, composerStatus: {}, groupEmpty: {}, groupView: {}, groupTitle: new Element(), groupMembers: new Element() },
     entryElement,
   });
-  for (const name of ["renderGroupList", "renderHeader", "renderTimeline", "renderApprovals", "renderCallPicks", "renderComposer", "resizeComposer", "renderUsage", "renderLive", "closePopovers", "renderDrafts", "closeMobileSidebar", "openMobileSidebar", "applySettings", "brandWordmark", "appendEntry", "captureTimelineAnchor", "restoreTimelineAnchor"]) context[name] = () => {};
+  for (const name of ["renderGroupList", "renderHeader", "renderTimeline", "renderApprovals", "renderCallPicks", "renderComposer", "resizeComposer", "renderUsage", "renderLive", "closePopovers", "closeMobileSidebar", "openMobileSidebar", "applySettings", "brandWordmark", "appendEntry", "captureTimelineAnchor", "restoreTimelineAnchor"]) context[name] = () => {};
   context.brandWordmark = () => new Element();
   vm.runInContext([
     section("function request(", "/* ---------- Events ---------- */"),
@@ -106,6 +107,7 @@ function harness(t, { nativeAnchoring = false, smooth = false } = {}) {
   const respond = (request, data) => context.handleSocketMessage(JSON.stringify({ type: "response", requestId: request.requestId, ok: true, data }));
   return { context, state, sent, container, timeline, notices, respond, visible, entryElement,
     scroll: (value) => { top = value; },
+    get attachmentClears() { return attachmentClears; },
     get pendingScroll() { return pendingScroll; },
     addLive() { live = entryElement({}); live.height = 120; return live; },
   };
@@ -132,7 +134,7 @@ test("restoration replays only events after the snapshot while metadata is pendi
   assert.equal(h.state.current.approvals.size, 0);
   assert.equal(h.state.current.transcript.length, 2);
   assert.equal(h.state.current.lastReplyAtByAgent.ai, "latest");
-  assert.deepEqual(h.state.drafts, ["draft"]);
+  assert.equal(h.attachmentClears, 0);
 });
 
 test("late subscriptions cannot replace a newer group or reopen a closed group", async (t) => {
@@ -145,12 +147,14 @@ test("late subscriptions cannot replace a newer group or reopen a closed group",
   h.respond(requests[0], snapshot("a"));
   await old;
   assert.equal(h.state.currentGroupId, "b");
+  assert.equal(h.attachmentClears, 1);
   const pending = h.context.openGroup("a");
   const request = h.sent.at(-1);
   h.context.closeGroup();
   h.respond(request, snapshot("a"));
   await pending;
   assert.equal(h.state.current, null);
+  assert.equal(h.attachmentClears, 2);
 });
 
 test("restoring a group archived in metadata closes it and discards buffered events", async (t) => {

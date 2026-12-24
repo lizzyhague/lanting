@@ -52,6 +52,7 @@ const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
   "/theme.js": { file: "theme.js", contentType: "text/javascript; charset=utf-8" },
   "/strings.js": { file: "strings.js", contentType: "text/javascript; charset=utf-8" },
   "/i18n.js": { file: "i18n.js", contentType: "text/javascript; charset=utf-8" },
+  "/composer-attachments.js": { file: "composer-attachments.js", contentType: "text/javascript; charset=utf-8" },
   "/app.js": { file: "app.js", contentType: "text/javascript; charset=utf-8" },
   "/agents.js": { file: "agents.js", contentType: "text/javascript; charset=utf-8" },
   "/delivery-card.js": { file: "delivery-card.js", contentType: "text/javascript; charset=utf-8" },

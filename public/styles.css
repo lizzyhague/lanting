@@ -1335,7 +1335,6 @@ button[aria-invalid="true"] {
   opacity: 0.6;
 }
 
-.attachment-list,
 .entry-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -1359,22 +1358,66 @@ button[aria-invalid="true"] {
   overflow-wrap: anywhere;
 }
 
-.attachment-chip.uploading {
-  color: var(--text-muted);
+.attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.55rem;
+  max-height: min(10rem, calc(var(--composer-viewport-height, 100dvh) * 0.24));
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.attachment-chip.failed {
+.attachment-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.12rem 0.45rem;
+  align-items: center;
+  max-width: min(100%, 28rem);
+  padding: 0.45rem 0.55rem 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.attachment-item[data-status="failed"] {
   border-color: var(--danger-border);
+}
+
+.attachment-name,
+.attachment-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attachment-name {
+  font-size: 0.82rem;
+}
+
+.attachment-meta {
+  grid-column: 1;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+}
+
+.attachment-item[data-status="failed"] .attachment-meta {
   color: var(--danger);
 }
 
-.chip-remove {
-  min-height: 0;
-  padding: 0 0.2rem;
-  border: none;
-  background: transparent;
+.attachment-actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.attachment-retry,
+.attachment-remove {
+  min-height: 30px;
+  padding: 0.2rem 0.45rem;
+  border: 0;
   color: var(--text-muted);
-  line-height: 1;
 }
 
 .rename-dialog {

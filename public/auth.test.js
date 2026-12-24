@@ -13,6 +13,7 @@ function harness(fetch, search = "") {
   const sockets = [];
   const actions = [];
   const context = vm.createContext({
+    attachmentController: { clear() {}, flushQueued() {} },
     t: (key) => key,
     fetch,
     URL,
@@ -170,4 +171,31 @@ test("foreground recovery connects immediately while a connection in progress is
   await h.context.recoverForegroundConnection();
   await h.context.recoverForegroundConnection();
   assert.equal(h.sockets.length, 1);
+});
+
+
+test("queued uploads resume only after restoration and do not block connection.ready", async () => {
+  const h = harness(async () => new Response("{}"));
+  let restored = false;
+  let flushes = 0;
+  let ready = false;
+  h.context.openGroup = async () => { restored = true; };
+  h.context.state.currentGroupId = "g";
+  h.context.attachmentController.flushQueued = () => {
+    assert.equal(restored, true);
+    flushes++;
+    return new Promise(() => {});
+  };
+  h.context.request = async (type) => { if (type === "connection.ready") ready = true; };
+  await h.context.connect();
+  await h.sockets[0].listeners.open();
+  assert.equal(flushes, 1);
+  assert.equal(ready, true);
+});
+
+test("reconnecting marks the context offline before rejecting pending attachment tickets", async () => {
+  const h = harness(async () => new Response("{}"));
+  h.context.state.authenticated = true;
+  h.context.rejectPending = () => { assert.equal(h.context.state.authenticated, false); };
+  await h.context.connect();
 });
