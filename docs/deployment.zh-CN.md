@@ -17,11 +17,12 @@
   Pi 还要用它自己的包管理命令安装权限扩展 `pi-minimal-permission-system`，lanting 才能把工具确认接到网页审批。
   Cursor 用 Cursor Agent CLI，按 Cursor 官方说明安装后运行 `cursor-agent login` 登录；
   lanting 不切换 Cursor 的模型，用的是 Cursor 当前的默认模型。
-  Antigravity 用 Google 官方的 Antigravity ACP Server（`agy_acp_server.par`），按官方说明安装；
-  它没有单独的登录命令，登录方法见第 7 节。lanting 可以切换 Antigravity 的模型和思考强度，并显示上下文用量与 Gemini 额度。
-  ACP Server 只在打开会话后才返回模型列表和 `/usage` 额度报告，所以 lanting 会保活一个常驻 ACP Server 进程，
-  复用一个空的 Antigravity 会话（其 id 存在 `DATA_DIR/agents/antigravity/` 下），用于模型列表和额度查询。
-  lanting 不支持压缩 Antigravity 的上下文，永久删除群时也不删除 Antigravity 自己保存的会话。
+  Antigravity 用 Google 官方的 `agy` CLI，需支持 `acp`、`models`、`usage --json` 和
+  `conversations clean`（已用 1.6.4 验证）。用运行 lanting 的账户执行 `agy login`，详见第 7 节。
+  lanting 提供账号可用的模型、思考强度、五档权限、上下文占比及按模型匹配的额度。
+  每轮群聊单独启动 `agy acp`，轮次结束后关闭，下轮按原生会话 ID 恢复。
+  模型与额度用短命 CLI 查询，不建会话，也不保留辅助常驻进程或 catalog 会话。
+  永久删除群时会清理原生会话；暂不开放手动压缩。
   使用 Kimi Code 需要 Git 和支持 Kimi Agent Protocol（KAP）1.0.0 的 CLI。用运行 lanting 的账户执行
   `kimi login`。首次使用（包括查询模型）时，lanting 在本机回环地址的随机端口启动自己的 `kimi web`
   服务，各群共用服务、会话独立，后端退出时关闭。直连和代理都用到时才会开两个进程。
@@ -87,7 +88,7 @@ chmod 600 .env config.json
     "grok": { "executable": "/absolute/path/to/grok" },
     "pi": { "executable": "/absolute/path/to/pi" },
     "cursor": { "executable": "/absolute/path/to/cursor-agent" },
-    "antigravity": { "executable": "/absolute/path/to/agy_acp_server.par" },
+    "antigravity": { "executable": "/absolute/path/to/agy" },
     "kimi": { "executable": "/absolute/path/to/kimi" },
     "kiro": { "executable": "/absolute/path/to/kiro-cli" },
     "opencode": { "executable": "/absolute/path/to/opencode" }
@@ -99,7 +100,7 @@ chmod 600 .env config.json
 `~/` 开头。
 
 对于 `antigravity`，lanting 会在每次群聊会话新建和恢复时自动把 `projectRoot`、`~/preview`
-和 ai-remote-upload 的 `blobs` 目录作为额外工作目录传给 ACP Server，使内置文件工具能读取附件、
+和 ai-remote-upload 的 `blobs` 目录通过可重复的 `agy acp --add-dir` 参数传入，使内置文件工具能读取附件、
 写预览以及跨项目读写。若还要放行其他目录，可在 `agents.antigravity` 下加可选数组
 `additionalDirectories`，填入已存在的目录路径（可用 `~/` 开头，不能填系统根目录 `/`）。
 
@@ -209,30 +210,30 @@ Node 直接运行 `.ts`，没有构建步骤。更新代码后重启服务即可
 从 `config.json` 去掉某种 CLI 并重启后，用它的 AI 在设置里显示为不完整，不能拉进新群；
 已有的群里点到它时，会在群里如实报错。
 
-## 7. Antigravity ACP Server 的登录
+## 7. Antigravity CLI 的登录
 
-ACP Server 用运行账户主目录下的登录状态，lanting 自己不发起登录，也不读取凭据。部署前先在
-服务器上，用运行 lanting 的同一个系统账户登录一次。
+安装官方 `agy` CLI 后，在服务器上用运行 lanting 的同一个系统账户登录。CLI 管理自己的
+登录状态，lanting 不发起登录，也不读取凭据。
 
-ACP Server 没有单独的登录命令，要由一个 ACP 客户端来触发：
+```sh
+agy login
+```
 
-1. Linux 上启动 `agy_acp_server.par --uid=`（不带此参数时它会尝试切换用户组，可能直接退出）；
-   macOS 上启动 `agy_acp_server.par`，不带此参数。
-   它从 stdin 读、往 stdout 写 JSON-RPC 2.0，一行一条消息。
-2. 发 `initialize`，再发 `authenticate`，`methodId` 为 `oauth-personal`（个人 Google 账号）。
-3. 授权地址打印在 stderr，形如 `Open the following link to authenticate the ACP server: <地址>`。
-   进程要一直开着，直到授权完成；超过约 5 分钟没完成，这次登录作废。
+服务器没有浏览器时，执行 `agy login --no-browser` 并照打印出的说明操作。
+用 `agy login --status` 检查当前登录状态。登录失效后，用同一账户重新登录即可，不用重启 lanting。
 
-授权完成后，浏览器会跳回服务器上的 `127.0.0.1:<回调端口>`。回调端口每次随机，以授权地址里
-`redirect_uri` 的端口为准。两种完成方式：
+权限提供原生 `default`、`accept-edits`、`auto`、`plan` 四档，以及 lanting 的
+`always-approve`。最后一档在 CLI 侧用 Default，由 lanting 对每个工具请求选一次性允许，
+不选择永久允许。Auto 保留显示，但只有在相同工作目录、相同代理通道的 ACP 会话确认提供后才可选；
+不会用其他目录的观测结果解锁。
 
-- 在服务器本机的浏览器里打开授权地址（比如通过远程桌面）；
-- 服务器没有图形界面时，在另一台电脑上用 SSH 本地端口转发，把那台电脑的
-  `127.0.0.1:<回调端口>` 转到服务器的同一端口，例如
-  `ssh -L <回调端口>:127.0.0.1:<回调端口> user@server`，再在那台电脑的浏览器里打开授权地址。
+账号的 CLI 返回第三方模型时也会显示。额度按当前模型匹配；无法唯一确定所属组时，带组名列出全部额度组。
+手动压缩暂不开放。
 
-登录失效、Server 又不能自己续期时，Antigravity 在群里的发言会失败，原因写着需要重新登录。
-照上面的步骤重新登录即可，不用重启 lanting。
+从独立 ACP Server 切换时，把 `agents.antigravity.executable` 改为 `agy` 的可执行文件路径。
+旧原生会话不迁移，Antigravity 请在新群使用；原有历史与其他成员不受影响。
+旧模型或权限 ID 若已不在新目录中，需要重新选择。永久删除调用
+`agy conversations clean --yes <id>`，会话已经不存在也视为删除成功。
 
 ## 8. 已知限制
 

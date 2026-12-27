@@ -22,14 +22,14 @@ Do not commit completed configuration files.
   confirmations to the web interface.
   Cursor uses the Cursor Agent CLI; install it according to Cursor's documentation and sign in with
   `cursor-agent login`. lanting does not select a Cursor model and uses Cursor's current default.
-  Antigravity uses Google's Antigravity ACP Server (`agy_acp_server.par`); install it according to
-  Google's documentation. It has no separate login command, so follow section 7. lanting can select
-  Antigravity's model and thinking level and display context usage and Gemini quota limits. ACP
-  Server only returns its model list and `/usage` quota report from an open session, so lanting
-  keeps one resident ACP Server process with a single empty Antigravity session, saves its id under
-  `DATA_DIR/agents/antigravity/`, and reuses it for model lookups and quota queries. lanting cannot
-  compact Antigravity's context and does not delete Antigravity's saved session when a group is
-  permanently deleted.
+  Antigravity uses Google's official `agy` CLI, with `acp`, `models`, `usage --json`, and
+  `conversations clean` support (verified with 1.6.4). Sign in as the service account with `agy login`;
+  see section 7. lanting exposes the account's available models, thinking levels, five permission
+  choices, context usage and model-specific quota groups. Each group turn uses its own `agy acp`
+  process, which closes after the turn and resumes by native session ID next time. Model and quota
+  lookups use short-lived CLI commands without opening sessions; lanting keeps no resident
+  Antigravity helper process or catalog session. Permanent group deletion also cleans the native
+  conversation. Manual context compaction remains unavailable.
   For Kimi Code, install Git and a CLI with Kimi Agent Protocol (KAP) 1.0.0 support. Run
   `kimi login` as the account that runs lanting. On first use, lanting starts its own
   `kimi web` service on a random loopback port. Groups share it until shutdown, each with
@@ -102,7 +102,7 @@ Group views initially load the latest 40 entries, with a 512 KiB soft budget per
     "grok": { "executable": "/absolute/path/to/grok" },
     "pi": { "executable": "/absolute/path/to/pi" },
     "cursor": { "executable": "/absolute/path/to/cursor-agent" },
-    "antigravity": { "executable": "/absolute/path/to/agy_acp_server.par" },
+    "antigravity": { "executable": "/absolute/path/to/agy" },
     "kimi": { "executable": "/absolute/path/to/kimi" },
     "kiro": { "executable": "/absolute/path/to/kiro-cli" },
     "opencode": { "executable": "/absolute/path/to/opencode" }
@@ -114,7 +114,8 @@ The `agents` object determines which CLI types are available on this machine. Ty
 listed appear unavailable in Settings. Paths may start with `~/`.
 
 For `antigravity`, lanting automatically passes `projectRoot`, `~/preview`, and the shared
-ai-remote-upload `blobs` directory as additional workspace roots on every group session so its
+ai-remote-upload `blobs` directory through repeated `agy acp --add-dir` arguments on every new
+and resumed group session, so its
 built-in file tools can read attachments, write previews, and access sibling repositories. To allow
 more directories, set an optional `additionalDirectories` array of existing directory paths under
 `agents.antigravity` (paths may start with `~/`, and `/` is not allowed).
@@ -231,35 +232,33 @@ If you remove a CLI type from `config.json` and restart, AIs that use it appear 
 Settings and cannot join new groups. Calling one in an existing group produces an error explaining
 that it is unavailable.
 
-## 7. Sign in to Antigravity ACP Server
+## 7. Sign in to Antigravity CLI
 
-ACP Server uses the login state in the service account's home directory. lanting does not initiate
-login or read the credentials. Before deployment, sign in on the server as the same system account
-that will run lanting.
+Install the official `agy` CLI and sign in on the server as the same system account that runs
+lanting. The CLI manages its own login; lanting does not initiate login or read credentials.
 
-ACP Server has no separate login command, so an ACP client must initiate the process:
+```sh
+agy login
+```
 
-1. On Linux, start `agy_acp_server.par --uid=`; without this flag, it tries to switch user groups and may exit.
-   On macOS, start `agy_acp_server.par` without the flag.
-   It reads newline-delimited JSON-RPC 2.0 messages from stdin and writes them to stdout.
-2. Send `initialize`, then `authenticate` with `methodId` set to `oauth-personal` for a personal
-   Google account.
-3. The authorization URL is printed to stderr in the form
-   `Open the following link to authenticate the ACP server: <URL>`. Keep the process running until
-   authorization finishes. The login attempt expires after about five minutes.
+On a server without a browser, run `agy login --no-browser` and follow the printed instructions.
+Check the current login with `agy login --status`. If authentication expires, sign in again as the
+same account; lanting does not need to restart.
 
-After authorization, the browser redirects to `127.0.0.1:<callback-port>` on the server. The port is
-random each time; use the port in the authorization URL's `redirect_uri`. Complete the flow in one
-of two ways:
+The permission choices are native `default`, `accept-edits`, `auto`, and `plan`, plus lanting's
+`always-approve`. The last choice uses native Default and grants each tool request once; it never
+selects a permanent allowance. Auto stays visible but disabled until an ACP session has offered it
+for that exact workspace and proxy channel. Observations from another directory do not enable it.
 
-- Open the authorization URL in a browser on the server, such as through a remote desktop session.
-- If the server has no graphical environment, forward the callback port from another computer to
-  the same port on the server with
-  `ssh -L <callback-port>:127.0.0.1:<callback-port> user@server`, then open the authorization URL in
-  that computer's browser.
+Models include third-party choices when returned by the account's CLI. Quota is matched to the
+selected model; when the group cannot be identified uniquely, all quota groups are shown by name.
+Manual compaction is not exposed.
 
-If the login expires and ACP Server cannot refresh it, Antigravity's turn in a group fails with a
-message asking you to sign in again. Repeat the steps above; lanting does not need to be restarted.
+When switching from the standalone ACP Server, update `agents.antigravity.executable` to the `agy`
+executable. Old native sessions are not migrated: use a new group for Antigravity. Existing history
+and other group members remain available. Saved model or permission IDs that the new CLI no longer
+offers need to be reselected. Native deletion uses `agy conversations clean --yes <id>`; a
+conversation that is already absent counts as deleted.
 
 ### Per-member proxy selection
 
