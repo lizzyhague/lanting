@@ -539,10 +539,27 @@ test("usage passes the native id and maps null to none", async (t) => {
   });
   const request = adapters.claude!.usageRequests[0]!;
   assert.equal(request.nativeId, "claude-session-1");
+  assert.equal(request.model, null);
   assert.equal(request.cwd, "/work/demo");
   assert.equal(request.reason, "turn");
   adapters.claude!.usageScript = () => Promise.resolve(null);
   assert.deepEqual(await runtime.readUsage(groupId, "claude", "visible"), { status: "none" });
+});
+
+test("usage follows each member's selected model without reopening its session", async (t) => {
+  const { adapters, store, runtime, groupId } = await setup(t, ["claude", "codex"]);
+  await runtime.startRound(groupId, "hi", ["claude", "codex"]).done;
+  for (const model of ["large", "small", null]) {
+    await store.update(groupId, (group) => {
+      group.agents.claude!.settings = { model, effort: null, permission: null };
+    });
+    await runtime.readUsage(groupId, "claude", "view");
+    await runtime.readUsage(groupId, "codex", "visible");
+  }
+  assert.deepEqual(adapters.claude!.usageRequests.map((request) => request.model), ["large", "small", null]);
+  assert.deepEqual(adapters.codex!.usageRequests.map((request) => request.model), [null, null, null]);
+  assert.equal(adapters.claude!.calls.length, 1);
+  assert.equal(adapters.codex!.calls.length, 1);
 });
 
 test("session(false) only returns a running session; session(true) resumes one", async (t) => {

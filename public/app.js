@@ -2287,6 +2287,7 @@ function settingControls(catalog, settings, locked, supports, save, unavailable 
     value: item.id,
     label: item.danger ? `${permissionLabel(item)} ⚠` : permissionLabel(item),
     title: localText(item.descriptionText, item.description),
+    disabled: item.disabled,
   })), locked || !supports.permission, permissionUnavailable);
 
   modelSelect.select.addEventListener("change", () => {
@@ -2382,6 +2383,7 @@ function settingSelect(labelText, value, options, disabled, unavailableLabel = n
   for (const option of options) {
     const element = new Option(option.label, option.value);
     if (option.title) element.title = option.title;
+    element.disabled = option.disabled === true;
     select.add(element);
   }
   if (unavailableLabel === null && value && !options.some((option) => option.value === value)) {

@@ -17,6 +17,8 @@ export type UsageWindow = { name?: string; minutes?: number; parenthesized?: boo
 
 export type UsageRequest = {
   nativeId: string;
+  /** The member's selected model; null follows the CLI's default. */
+  model?: string | null;
   useProxy?: boolean;
   cwd: string;
   /** view: a group was opened or the member switched; turn: this member just finished a reply or compaction; visible: the page returned to the foreground. */

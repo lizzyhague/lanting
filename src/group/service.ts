@@ -1016,7 +1016,7 @@ export class GroupService {
         throw new GroupError("invalid_settings", localText("error.unsupportedEffort", { model: model.label, effort: settings.effort }), details);
       }
     }
-    if (settings.permission !== null && !catalog.permissions.some((item) => item.id === settings.permission)) {
+    if (settings.permission !== null && !catalog.permissions.some((item) => item.id === settings.permission && !item.disabled)) {
       throw new GroupError("invalid_settings", localText("error.unknownPermission", { agent, permission: settings.permission }), details);
     }
   }

@@ -295,7 +295,7 @@ export class GroupRuntime {
       return this.#session(current, agent);
     };
     try {
-      const parts = await usage({ nativeId, cwd: group.cwd, reason, session, ...(state.useProxy === undefined ? {} : { useProxy: state.useProxy }) });
+      const parts = await usage({ nativeId, model: state.settings.model, cwd: group.cwd, reason, session, ...(state.useProxy === undefined ? {} : { useProxy: state.useProxy }) });
       return parts ? { status: "ok", parts } : { status: "none" };
     } finally {
       if (opened) this.#touch(groupId, agent);

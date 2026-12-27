@@ -45,6 +45,8 @@ export type PermissionOption = {
   descriptionText?: LocalText;
   /** A more permissive level; the web page shows a warning. */
   danger?: boolean;
+  /** Visible in the catalog, but unavailable for selection. */
+  disabled?: boolean;
 };
 
 /** The name of a tool: toolKey is set when it is lanting's generic name, shown in the browser's language. */
@@ -71,6 +73,7 @@ export function localizedPermission(option: {
   label: string | LocalText;
   description: string | LocalText;
   danger?: boolean;
+  disabled?: boolean;
 }): PermissionOption {
   const { label, description, ...rest } = option;
   return {

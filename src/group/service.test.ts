@@ -6,12 +6,13 @@ import test from "node:test";
 
 import { FakeAdapter } from "../agents/fake-adapter.test-support.ts";
 import { AgentRegistry } from "../agents/registry.ts";
-import { DEFAULT_AGENT_SETTINGS, type AgentCatalog } from "../agents/types.ts";
+import { DEFAULT_AGENT_SETTINGS, localizedPermission, type AgentCatalog } from "../agents/types.ts";
 import type { SharedUploadClient } from "../attachments/shared-upload-client.ts";
 import type { AttachmentBinding, AttachmentLease } from "../attachments/types.ts";
 import { GroupStore } from "../state/group-store.ts";
 import { SettingsError, SettingsStore } from "../state/settings-store.ts";
 import type { AgentFeatureId } from "../features/index.ts";
+import { localText } from "../i18n/text.ts";
 import { canExportGroup, type ExportDecision, type ExportOverride } from "./export-policy.ts";
 import { GroupError, GroupRuntime, type DeliverReply } from "./runtime.ts";
 import { GroupService, type ServiceEvent } from "./service.ts";
@@ -161,6 +162,37 @@ test("agent settings are checked against the agent's catalog and stored per grou
 
   await service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: null });
   assert.deepEqual(store.get(groupId)?.agents.claude?.settings, { model: null, effort: null, permission: null });
+});
+
+test("disabled permissions remain readable but cannot be saved for groups or defaults", async (t) => {
+  const { service, store, settings, adapter, groupId, agentIds, directory } = await setup(t);
+  const permission = localizedPermission({
+    id: "auto", label: "Auto", description: localText("permission.agyAutoDescription"), disabled: false,
+  });
+  adapter.catalogValue.permissions.push(permission);
+  const selected = { model: null, effort: null, permission: "auto" };
+  await service.setAgentSettings(groupId, "claude", selected);
+  await service.setDefaultSettings(agentIds.claude, selected);
+  permission.disabled = true;
+
+  const catalog = await service.catalog(groupId, "claude");
+  assert.equal(catalog.permissions.find((item) => item.id === "auto")?.disabled, true);
+  assert.deepEqual(permission.descriptionText, localText("permission.agyAutoDescription"));
+  assert.deepEqual(service.snapshot(groupId).group.settings.claude, selected);
+  const reopened = await GroupStore.open(path.join(directory, "data"));
+  assert.deepEqual(reopened.get(groupId)?.agents.claude?.settings, selected);
+
+  await assert.rejects(service.setAgentSettings(groupId, "claude", selected), { code: "invalid_settings" });
+  await assert.rejects(service.setDefaultSettings(agentIds.claude, selected), (error: unknown) => {
+    assert.ok(error instanceof GroupError);
+    assert.equal(error.code, "invalid_settings");
+    assert.deepEqual(error.details, { field: "defaults", agentId: agentIds.claude });
+    return true;
+  });
+  assert.deepEqual(store.get(groupId)?.agents.claude?.settings, selected);
+  assert.deepEqual(settings.get().agents.find((agent) => agent.id === agentIds.claude)?.defaults, selected);
+  await service.setAgentSettings(groupId, "claude", { ...selected, permission: "ask" });
+  await service.setDefaultSettings(agentIds.claude, { ...selected, permission: null });
 });
 
 test("invalid agent settings are rejected with a clear reason", async (t) => {
