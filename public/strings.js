@@ -653,6 +653,7 @@ window.lantingStrings = {
     en: "In the group chat, AIs don't ask you questions or for confirmation directly; questions go in the reply.",
   },
   "denied.piDialog": { zh: "lanting 不支持这类 Pi 扩展对话框。", en: "lanting doesn't support this kind of Pi extension dialog." },
+  "denied.permission": { zh: "未获准执行此工具。", en: "Permission denied." },
   "denied.secretFile": { zh: "本服务不会允许工具读取秘密文件或令牌。", en: "This service never lets tools read secret files or tokens." },
   "error.antigravityLogin": {
     zh: "Antigravity 需要重新登录：请在服务器上完成 ACP Server 登录，见部署文档。",

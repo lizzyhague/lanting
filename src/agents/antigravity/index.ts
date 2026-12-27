@@ -17,7 +17,6 @@ export const antigravityModule: AgentModule = {
     );
     return new AntigravityAdapter({
       executable,
-      stateDirectory: context.stateDirectory,
       additionalDirectories,
     });
   },

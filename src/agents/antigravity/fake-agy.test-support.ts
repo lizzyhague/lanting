@@ -50,7 +50,7 @@ if (["auth", "proxy", "version"].includes(scenario)) {
   process.exit(1);
 }
 if (scenario === "hang") hang();
-else if (args[0] === "models") console.log("gemini-neon-high  Neon (High)\ngemini-helium-high  Helium (High)\ngemini-helium-low  Helium (Low)");
+else if (args[0] === "models") console.log("gemini-neon-high  Neon (High)\ngemini-helium-high  Helium (High)\ngemini-helium-low  Helium (Low)\nclaude-opus-5-5-high  Claude Opus 5.5 (High)\nclaude-opus-5-5-low  Claude Opus 5.5 (Low)\ngemini-pro-orchestrator-neon  Orchestrator (Neon)\ngemini-pro-orchestrator  Orchestrator (Carbon)");
 else if (args[0] === "conversations") {
   if (args.length !== 4 || args[1] !== "clean" || args[2] !== "--yes") process.exit(2);
   if (scenario === "missing") { console.error('Error: conversation "' + args[3] + '" not found'); process.exit(1); }
@@ -62,31 +62,45 @@ else if (args[0] === "conversations") {
   console.log("Deleted conversation " + args[3]);
 } else if (args[0] === "usage") {
   if (args.length !== 2 || args[1] !== "--json") process.exit(2);
+  if (scenario === "usage-error") { console.error("private-detail"); process.exit(1); }
   const groups = ["Neon", "Carbon"].map((name, index) => ({ name, description: "Models within this group: " + name + (index ? ", Helium" : ""),
     buckets: [{ window: "5h", remaining_fraction: index ? 0.3 : 0.8 }] }));
+  groups.push({ name: "Third-party", description: "Models within this group: Claude Opus 5.5", buckets: [{ window: "5h", remaining_fraction: 0.6 }] });
   console.log(JSON.stringify({ command: { data: { groups } } }));
 } else if (args[0] === "acp") {
   const frame = value => JSON.stringify({ jsonrpc: "2.0", ...value }) + "\r\n";
   const send = value => process.stdout.write(frame(value));
   const reply = (id, result) => send({ id, result });
-  let first, prompt, sessionId;
+  let first, prompt, sessionId, promptText, repeat = false;
   const settings = { model: "gemini-neon", thought_level: "high", mode: "default" };
   const selector = (id, values) => ({ id, currentValue: settings[id], options: values.map(value => ({ value, name: value })) });
   const configOptions = () => [
-    selector("model", ["gemini-neon", "gemini-helium"]),
-    selector("thought_level", settings.model === "gemini-helium" ? ["high", "low"] : ["high"]),
+    selector("model", ["gemini-neon", "gemini-helium", "claude-opus-5-5", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"]),
+    ...(!settings.model.includes("orchestrator") ? [selector("thought_level", settings.model === "gemini-helium" || settings.model.startsWith("claude-") ? ["high", "low"] : ["high"])] : []),
     selector("mode", ["default", "accept-edits", "plan", ...(scenario === "no-auto" ? [] : ["auto"])]),
   ];
+  const update = data => send({ method: "session/update", params: { sessionId, update: data } });
+  const chunk = (sessionUpdate, text) => update({ sessionUpdate, content: { type: "text", text } });
+  const finish = () => {
+    chunk("agent_thought_chunk", "Private final thought");
+    chunk("agent_message_chunk", "Final");
+    chunk("agent_message_chunk", " reply?");
+    reply(prompt, { stopReason: "end_turn" });
+  };
   const input = createInterface({ input: process.stdin });
   input.on("line", line => {
     const msg = JSON.parse(line);
     const { id, method, params } = msg;
     log(msg);
     if (method === "initialize") {
+      if (scenario === "initialize-wait") return;
       if (scenario === "stubborn") hang();
       reply(id, { protocolVersion: scenario === "v2" ? 2 : 1, agentCapabilities: {} });
     } else if (["session/new", "session/resume"].includes(method)) {
+      if (scenario === "missing" && method === "session/resume") return send({ id, error: { code: -32002, message: "private-detail" } });
       sessionId = params.sessionId ?? randomUUID();
+      if (scenario === "wrong-resume" && method === "session/resume") return reply(id, { sessionId: randomUUID(), configOptions: configOptions() });
+      if (scenario === "opening-usage") update({ sessionUpdate: "usage_update", used: 20, size: 200 });
       reply(id, { sessionId, configOptions: configOptions() });
     } else if (method === "session/set_config_option") {
       if (scenario === "rpc-" + params.configId) return send({ id, error: { code: -1, message: "private-detail" } });
@@ -95,7 +109,58 @@ else if (args[0] === "conversations") {
       if (scenario === "reset-model" && params.configId === "mode") { settings.model = "gemini-neon"; settings.thought_level = "high"; }
       if (scenario === "reset-effort" && params.configId === "mode") settings.thought_level = "high";
       reply(id, { configOptions: configOptions() });
-    } else if (method === "test/first") first = id;
+    } else if (method === "session/prompt" && sessionId) {
+      prompt = id;
+      promptText = params.prompt[0].text;
+      if (promptText === "expired") return send({ id, error: { code: -32000, message: "private-detail" } });
+      if (promptText === "plain") return finish();
+      if (promptText.startsWith("echo:")) {
+        chunk("agent_message_chunk", promptText.slice(5));
+        return reply(id, { stopReason: "end_turn" });
+      }
+      if (promptText.startsWith("usage ")) {
+        update({ sessionUpdate: "usage_update", used: Number(promptText.slice(6)), size: 200 });
+        update({ sessionUpdate: "usage_update", used: 150, size: 0 });
+        send({ method: "session/update", params: { sessionId: randomUUID(), update: { sessionUpdate: "usage_update", used: 0, size: 200 } } });
+        return finish();
+      }
+      if (promptText === "silent-hang") return;
+      chunk("agent_message_chunk", "Checking");
+      if (promptText === "expired-mid-turn") return send({ id, error: { code: -32000, message: "private-detail" } });
+      if (promptText === "disconnect") return setTimeout(() => process.exit(3), 20);
+      if (promptText === "early-stop") return reply(id, { stopReason: "max_tokens" });
+      chunk("agent_thought_chunk", "Private thought");
+      const toolCall = { toolCallId: "internal-1", kind: "execute", title: "Run test",
+        rawInput: { CommandLine: "echo test", Cwd: process.cwd() + "/outside", credential: "secret-data" } };
+      update({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
+      if (promptText === "late-details") update({ sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId,
+        rawInput: { CommandLine: "echo late" }, status: "in_progress" });
+      if (promptText === "foreign") {
+        for (const event of [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Foreign reply" } },
+          { sessionUpdate: "tool_call", toolCallId: "foreign-tool", kind: "execute", title: "Foreign tool" }]) {
+          send({ method: "session/update", params: { sessionId: randomUUID(), update: event } });
+        }
+      }
+      const choices = [{ optionId: "forever", kind: "allow_always" }, { optionId: "deny", kind: "reject_once" },
+        ...(promptText === "persistent" ? [] : [{ optionId: "once", kind: "allow_once" }]),
+        ...(promptText === "ambiguous" ? [{ optionId: "once-2", kind: "allow_once" }] : [])];
+      if (promptText === "duplicate-ids") choices.push({ optionId: "once", kind: "allow_once" });
+      send({ id: "permission", method: "session/request_permission", params: {
+        sessionId: promptText === "foreign" ? randomUUID() : sessionId,
+        toolCall: promptText === "late-details" ? { toolCallId: toolCall.toolCallId } : toolCall, options: choices } });
+    } else if (!method && id === "permission") {
+      if (promptText === "repeat" && !repeat) {
+        repeat = true;
+        return send({ id: "permission-2", method: "session/request_permission", params: {
+          sessionId, toolCall: { toolCallId: "internal-1" },
+          options: [{ optionId: "forever", kind: "allow_always" }, { optionId: "deny", kind: "reject_once" }, { optionId: "once", kind: "allow_once" }] } });
+      }
+      update({ sessionUpdate: "tool_call_update", toolCallId: "internal-1",
+        status: msg.result?.outcome?.optionId === "once" ? "completed" : "failed", rawOutput: "secret-data",
+        content: [{ type: "content", content: { type: "text", text: "result" } }] });
+      finish();
+    } else if (!method && id === "permission-2") finish();
+    else if (method === "test/first") first = id;
     else if (method === "test/second") {
       const text = "汉字😀\u2028a\u2029b";
       const data = Buffer.from("non-json noise\n" + frame({ method: "future/event", params: { text } }) +
