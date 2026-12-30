@@ -56,6 +56,21 @@ test("ACP selects authoritative IDs, grouped choices and only the active model's
   const noEffort = parseConfigOptions([config[0]]);
   assert.deepEqual(reconcileModels(candidates, noEffort)[1]?.efforts, []);
   assert.throws(() => parseConfigOptions([{ ...config[0], currentValue: "unknown" }]), { kind: "incompatible" });
+  assert.throws(() => parseConfigOptions("bad"), { kind: "incompatible" });
+  assert.throws(() => parseConfigOptions({}), { kind: "incompatible" });
+  assert.throws(() => parseConfigOptions([{ id: "model", currentValue: "gemini-helium", options: "bad" }]), { kind: "incompatible" });
+  for (const degraded of [
+    undefined,
+    null,
+    [],
+    [config[2]],
+    [{ id: "model", currentValue: "", options: [] }],
+    [{ id: "model", options: [] }],
+    [{ id: "model", currentValue: "gemini-helium", options: [{ group: "all", options: [] }] }],
+    [{ id: "model", currentValue: "gemini-helium" }],
+  ]) {
+    assert.throws(() => parseConfigOptions(degraded), { kind: "unavailable" });
+  }
 });
 
 const reset = "2030-01-01T00:00:00Z";
@@ -129,7 +144,7 @@ test("queries coalesce per proxy setting, keep group tool credentials and never 
 });
 
 test("failed CLI queries do not expose diagnostics or fall back to direct connections", async t => {
-  for (const [scenario, kind] of [["auth", "authentication"], ["version", "incompatible"], ["proxy", "proxy"]] as const) {
+  for (const [scenario, kind] of [["auth", "authentication"], ["version", "incompatible"], ["proxy", "proxy"], ["network", "network"]] as const) {
     const { options, events } = await fakeAgy(t, scenario);
     const queries = new AgyQueries(options);
     await assert.rejects(queries.models(true), { kind, message: /^(?!.*private-detail)/ });
@@ -183,7 +198,9 @@ test("closing queries cancels all channels and already cancelled requests start 
   const done = Promise.all([false, true].map(proxy => assert.rejects(queries.models(proxy), { kind: "cancelled" })));
   await queries.close();
   await done;
-  for (const call of await fake.events()) assert.throws(() => process.kill(-call.pid, 0), { code: "ESRCH" });
+  for (const call of await fake.events()) {
+    if (call.pid) assert.throws(() => process.kill(-call.pid, 0), { code: "ESRCH" });
+  }
 });
 
 test("native deletion validates full IDs and handles observed missing, busy and failed results", async t => {

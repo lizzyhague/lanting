@@ -7,6 +7,8 @@ const messages = {
   authentication: "Sign in to Antigravity CLI first.",
   incompatible: "Unsupported Antigravity CLI version or response format.",
   proxy: "Antigravity proxy is unavailable.",
+  network: "Could not reach Antigravity service. Check network or proxy.",
+  unavailable: "Antigravity did not return available models. Check network, proxy, or service availability.",
   timeout: "Antigravity request timed out.",
   cancelled: "Antigravity request cancelled.",
   exited: "Antigravity process stopped unexpectedly.",
@@ -40,6 +42,9 @@ export class AgyError extends Error {
   }
 }
 
+const networkError =
+  /\b(?:connection (?:reset|refused|aborted|closed|timed out)|broken pipe|network is unreachable|host is unreachable|no such host|dial tcp|i\/o timeout|tls handshake|remote end closed connection|unexpected eof|inference connection failed|ccpa connection error|ccpa_connection_error|ccpa api|502\s+bad gateway|503\s+service unavailable|504\s+gateway timeout|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|ENOTFOUND|EPIPE)\b|\btls:\s|https?:\/\/[^\s"'<>]+["']?:\s*EOF\b|:\s*(?:unexpected )?EOF(?:\s|$)/i;
+
 export function classifyError(detail: string, code?: number): AgyError {
   if (code === -32002) return new AgyError("missing", code);
   if (/\b(?:conversation|session)\b[^\n]{0,90}\b(?:not found|does not exist|already deleted)\b|no matching conversations?\b/i.test(detail)) return new AgyError("missing", code);
@@ -48,6 +53,7 @@ export function classifyError(detail: string, code?: number): AgyError {
   if (code === -32000 || /unauthenticated|authentication required|not (?:logged|signed) in|please (?:log|sign) in|login required|unauthorized/i.test(detail)) {
     return new AgyError("authentication", code);
   }
+  if (networkError.test(detail)) return new AgyError("network", code);
   if (code === -32601 || /unknown (?:command|flag|option)|unsupported (?:protocol|version)|incompatible version/i.test(detail)) {
     return new AgyError("incompatible", code);
   }

@@ -249,6 +249,7 @@ test("failures before or during a reply preserve localized errors and reject uns
   const fake = await setup(t);
   const session = await fake.adapter.startSession(options(fake.options.cwd));
   await assert.rejects(send(session, "expired"), { kind: "authentication" });
+  await assert.rejects(send(session, "network-error"), { kind: "network", message: /^(?!.*private-detail)/ });
   const failed = (await send(session, "expired-mid-turn")).at(-1);
   assert.ok(failed?.type === "end" && failed.outcome === "failed");
   assert.deepEqual(failed.errorText, { key: "error.antigravity_authentication" });
@@ -277,6 +278,14 @@ test("opening failures remove only a newly created native session, never an exis
   assert.notEqual(deletions[0].args[3], id);
   await fake.scenario("auth");
   await assert.rejects(fake.adapter.startSession(options(fake.options.cwd)), { kind: "authentication" });
+  for (const degraded of ["no-models", "empty-models", "omitted-config"]) {
+    await fake.scenario(degraded);
+    await assert.rejects(fake.adapter.resumeSession(id, options(fake.options.cwd)), { kind: "unavailable" });
+    await assert.rejects(fake.adapter.startSession(options(fake.options.cwd)), { kind: "unavailable" });
+  }
+  const allDeletions = (await fake.events()).filter(e => e.args?.[0] === "conversations");
+  assert.equal(allDeletions.length, 4);
+  assert.ok(allDeletions.every(e => e.args[3] !== id));
 });
 
 test("native deletion refuses active sessions, accepts old UUIDs and clears cached context", async t => {

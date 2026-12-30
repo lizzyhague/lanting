@@ -6,7 +6,7 @@ import { fakeAgy } from "./fake-agy.test-support.ts";
 import { AgyError, classifyError } from "./process.ts";
 
 test("every agy error has lanting's localized text without raw diagnostics", () => {
-  const kinds = ["authentication", "incompatible", "proxy", "timeout", "cancelled", "exited", "closed", "rpc",
+  const kinds = ["authentication", "incompatible", "proxy", "network", "unavailable", "timeout", "cancelled", "exited", "closed", "rpc",
     "shutdown", "missing", "busy", "deletion", "model", "effort", "permission", "unsupported"] as const;
   for (const kind of kinds) {
     const error = new AgyError(kind);
@@ -27,6 +27,12 @@ test("every agy error has lanting's localized text without raw diagnostics", () 
   assert.equal(classifyError("private-detail").kind, "exited");
   assert.equal(classifyError("Conversation is locked").kind, "busy");
   assert.equal(classifyError("No matching conversations").kind, "missing");
+  assert.equal(classifyError('Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n').kind, "network");
+  assert.equal(classifyError("read tcp 127.0.0.1:12345: connection reset by peer").kind, "network");
+  assert.equal(classifyError("net/http: TLS handshake timeout").kind, "network");
+  assert.equal(classifyError("502 Bad Gateway").kind, "network");
+  assert.equal(classifyError("Socket operation failed to CCPA API: Remote end closed connection without response", -32603).kind, "network");
+  assert.equal(classifyError("proxyconnect tcp: dial tcp 127.0.0.1:17890: connection refused").kind, "proxy");
 });
 
 test("closing ACP reaps tools in its process group even when they ignore SIGTERM", async t => {

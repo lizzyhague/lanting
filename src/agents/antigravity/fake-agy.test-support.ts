@@ -45,8 +45,13 @@ function hang() {
   process.on("SIGTERM", () => log({ signal: "term" }));
   setInterval(() => {}, 1000);
 }
-if (["auth", "proxy", "version"].includes(scenario)) {
-  console.error({ auth: "Authentication required", proxy: "proxyconnect tcp failed", version: "unknown flag" }[scenario], "private-detail");
+if (["auth", "proxy", "version", "network"].includes(scenario)) {
+  console.error({
+    auth: "Authentication required",
+    proxy: "proxyconnect tcp failed",
+    version: "unknown flag",
+    network: 'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+  }[scenario], "private-detail");
   process.exit(1);
 }
 if (scenario === "hang") hang();
@@ -58,6 +63,7 @@ else if (args[0] === "conversations") {
   if (scenario === "busy") { console.error("Conversation is in use"); process.exit(1); }
   if (scenario === "busy-stdout") { console.log("Conversation is locked"); process.exit(0); }
   if (scenario === "failed") { console.error("cleanup failed private-detail"); process.exit(1); }
+  if (scenario === "no-models") { console.error("cleanup failed private-detail"); process.exit(1); }
   if (scenario === "failed-stdout") { console.log("Skipped: cleanup failed"); process.exit(0); }
   console.log("Deleted conversation " + args[3]);
 } else if (args[0] === "usage") {
@@ -100,6 +106,9 @@ else if (args[0] === "conversations") {
       if (scenario === "missing" && method === "session/resume") return send({ id, error: { code: -32002, message: "private-detail" } });
       sessionId = params.sessionId ?? randomUUID();
       if (scenario === "wrong-resume" && method === "session/resume") return reply(id, { sessionId: randomUUID(), configOptions: configOptions() });
+      if (scenario === "no-models") return reply(id, { sessionId, configOptions: [selector("mode", ["default", "accept-edits", "plan"])] });
+      if (scenario === "empty-models") return reply(id, { sessionId, configOptions: [{ id: "model", currentValue: "", options: [] }, selector("mode", ["default"])] });
+      if (scenario === "omitted-config") return reply(id, { sessionId });
       if (scenario === "opening-usage") update({ sessionUpdate: "usage_update", used: 20, size: 200 });
       reply(id, { sessionId, configOptions: configOptions() });
     } else if (method === "session/set_config_option") {
@@ -113,6 +122,7 @@ else if (args[0] === "conversations") {
       prompt = id;
       promptText = params.prompt[0].text;
       if (promptText === "expired") return send({ id, error: { code: -32000, message: "private-detail" } });
+      if (promptText === "network-error") return send({ id, error: { code: -32603, message: 'Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF private-detail' } });
       if (promptText === "plain") return finish();
       if (promptText.startsWith("echo:")) {
         chunk("agent_message_chunk", promptText.slice(5));

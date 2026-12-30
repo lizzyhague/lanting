@@ -103,9 +103,17 @@ export class AntigravityAdapter implements AgentAdapter {
       await session.open();
       return session;
     } catch (error) {
+      const kind = error instanceof AgyError ? error.kind : "unknown";
+      if (kind !== "cancelled" && kind !== "closed") {
+        console.error(`Antigravity session ${nativeId === null ? "start" : "resume"} failed (${kind}).`);
+      }
       await session.close();
       if (nativeId === null && session.nativeId) {
-        await deleteConversation({ ...this.#options, cwd: options.cwd }, options.useProxy, session.nativeId);
+        try {
+          await deleteConversation({ ...this.#options, cwd: options.cwd }, options.useProxy, session.nativeId);
+        } catch {
+          // Preserve the original opening failure when cleanup cannot complete.
+        }
         this.#conversations.delete(session.nativeId);
       }
       throw error;

@@ -43,21 +43,25 @@ function choices(raw: unknown): Choice[] {
 }
 
 export function parseConfigOptions(raw: unknown) {
+  if (raw === undefined || raw === null) throw new AgyError("unavailable");
   if (!Array.isArray(raw)) throw new AgyError("incompatible");
   const entries = raw.filter(isObject);
-  function selector(...keys: string[]): Selector | undefined {
+  function selector(required: boolean, ...keys: string[]): Selector | undefined {
     const entry = entries.find(item => keys.some(key => item.id === key || item.category === key));
-    if (!entry) return;
-    if (typeof entry.id !== "string" || typeof entry.currentValue !== "string") {
-      throw new AgyError("incompatible");
+    if (!entry) {
+      if (required) throw new AgyError("unavailable");
+      return;
     }
+    if (typeof entry.id !== "string") throw new AgyError("incompatible");
+    if (required && (entry.options === undefined || entry.options === null)) throw new AgyError("unavailable");
     const options = choices(entry.options);
+    if (required && options.length === 0) throw new AgyError("unavailable");
+    if (typeof entry.currentValue !== "string") throw new AgyError("incompatible");
     if (!options.some(option => option.value === entry.currentValue)) throw new AgyError("incompatible");
     return { id: entry.id, currentValue: entry.currentValue, options };
   }
-  const model = selector("model");
-  if (!model) throw new AgyError("incompatible");
-  return { model, effort: selector("thinking_level", "thought_level"), mode: selector("mode") };
+  const model = selector(true, "model")!;
+  return { model, effort: selector(false, "thinking_level", "thought_level"), mode: selector(false, "mode") };
 }
 
 /** ACP describes efforts only for its active model. Restored choices are not defaults. */

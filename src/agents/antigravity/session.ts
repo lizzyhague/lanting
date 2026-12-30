@@ -101,6 +101,8 @@ export class AntigravitySession implements AgentSession {
       turn.finish(result);
     }, error => {
       finished = true;
+      const kind = error instanceof AgyError ? error.kind : "rpc";
+      if (kind !== "cancelled" && kind !== "closed") console.error(`Antigravity prompt failed (${kind}).`);
       if (!turn.accepted && error instanceof AgyError && error.kind !== "cancelled") rejected = error;
       turn.finish(null, error);
     });

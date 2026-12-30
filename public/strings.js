@@ -662,6 +662,8 @@ window.lantingStrings = {
   "error.antigravity_authentication": { zh: "请先登录 Antigravity CLI。", en: "Sign in to Antigravity CLI first." },
   "error.antigravity_incompatible": { zh: "Antigravity CLI 版本或响应格式不受支持。", en: "Unsupported Antigravity CLI version or response format." },
   "error.antigravity_proxy": { zh: "Antigravity 代理不可用。", en: "Antigravity proxy is unavailable." },
+  "error.antigravity_network": { zh: "无法连接 Antigravity 服务，请检查网络或代理。", en: "Could not reach Antigravity service. Check network or proxy." },
+  "error.antigravity_unavailable": { zh: "Antigravity 未返回可用模型列表，可能是网络、代理或服务暂时不可用。", en: "Antigravity did not return available models. Check network, proxy, or service availability." },
   "error.antigravity_timeout": { zh: "Antigravity 请求超时。", en: "Antigravity request timed out." },
   "error.antigravity_cancelled": { zh: "Antigravity 请求已取消。", en: "Antigravity request cancelled." },
   "error.antigravity_exited": { zh: "Antigravity 进程意外停止。", en: "Antigravity process stopped unexpectedly." },
