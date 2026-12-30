@@ -140,7 +140,7 @@ else if (args[0] === "conversations") {
       if (promptText === "disconnect") return setTimeout(() => process.exit(3), 20);
       if (promptText === "early-stop") return reply(id, { stopReason: "max_tokens" });
       chunk("agent_thought_chunk", "Private thought");
-      const toolCall = { toolCallId: "internal-1", kind: "execute", title: "Run test",
+      const toolCall = { toolCallId: "internal-1", name: "run_command", kind: "execute", title: "Run test",
         rawInput: { CommandLine: "echo test", Cwd: process.cwd() + "/outside", credential: "secret-data" } };
       update({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
       if (promptText === "late-details") update({ sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId,
@@ -166,6 +166,7 @@ else if (args[0] === "conversations") {
           options: [{ optionId: "forever", kind: "allow_always" }, { optionId: "deny", kind: "reject_once" }, { optionId: "once", kind: "allow_once" }] } });
       }
       update({ sessionUpdate: "tool_call_update", toolCallId: "internal-1",
+        name: "",
         status: msg.result?.outcome?.optionId === "once" ? "completed" : "failed", rawOutput: "secret-data",
         content: [{ type: "content", content: { type: "text", text: "result" } }] });
       finish();

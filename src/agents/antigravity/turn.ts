@@ -12,23 +12,65 @@ export function textChunk(update: Json) {
   return isObject(content) && content.type === "text" && typeof content.text === "string" ? content.text : "";
 }
 
-/** Keep lanting's tool names and useful display fields; never stringify arbitrary tool data. */
+function firstText(...values: unknown[]): string {
+  return values.find((value): value is string => typeof value === "string" && !!value.trim())?.trim() ?? "";
+}
+
+function toolInput(call: Json): Json {
+  return { ...(isObject(call.args) ? call.args : {}), ...(isObject(call.rawInput) ? call.rawInput : {}) };
+}
+
+function mergeCall(previous: Json | undefined, update: Json): Json {
+  const call = { ...previous, ...update };
+  if (previous) {
+    for (const key of ["name", "kind", "title"]) {
+      if (!firstText(update[key])) call[key] = previous[key];
+    }
+    if (!Array.isArray(update.locations) || !update.locations.length) call.locations = previous.locations;
+  }
+  for (const key of ["rawInput", "args"]) {
+    const old = previous?.[key], next = update[key];
+    if (isObject(old) || isObject(next)) call[key] = { ...(isObject(old) ? old : {}), ...(isObject(next) ? next : {}) };
+  }
+  return call;
+}
+
+/** agy formats search titles with Go's %q, whose escapes also include \xNN and \UNNNNNNNN. */
+function searchTitle(title: string): string {
+  const match = /^"(.*)" on (?:Web|Code Search|Moma)$/su.exec(title);
+  if (!match) return title;
+  const escapes: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", '"': '"', "\\": "\\" };
+  return match[1]!.replaceAll(/\\(x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[abfnrtv"\\])/gu, (escape: string, value: string) => {
+    if (escapes[value] !== undefined) return escapes[value];
+    const code = Number.parseInt(value.slice(1), 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : escape;
+  });
+}
+
+/** Preserve native tool names and useful display fields; never stringify arbitrary tool data. */
 export function toolActivity(call: Json): ToolName & { kind: "tool"; detail: string } {
-  const kind = typeof call.kind === "string" ? call.kind : "";
-  const title = typeof call.title === "string" ? call.title.trim() : "";
-  const input = isObject(call.rawInput) ? call.rawInput : {};
+  const tool = toolNameOr(firstText(call.name, call.kind), "tool.generic");
+  const title = firstText(call.title);
+  const input = toolInput(call);
+  const read = (...keys: string[]) => firstText(...keys.map(key => input[key]));
   const location = Array.isArray(call.locations) && isObject(call.locations[0]) ? call.locations[0] : {};
-  const detail = [...["CommandLine", "TargetFile", "absolute_path", "file_path", "path"].map(key => input[key]), location.path]
-    .find((value): value is string => typeof value === "string" && !!value.trim()) ?? "";
-  if (kind === "execute") return { kind: "tool", toolName: "bash", detail: (detail || title).replaceAll(/\s+/gu, " ").trim().slice(0, 240) };
-  return { kind: "tool", ...toolNameOr(title || kind, "tool.generic"),
-    detail: detail.trim() === title ? "" : detail.replaceAll(/\s+/gu, " ").trim().slice(0, 240) };
+  const pattern = read("query", "Query", "pattern", "Pattern", "regex", "glob");
+  const scope = read("searchPath", "SearchPath", "searchDirectory", "SearchDirectory", "directoryPath", "DirectoryPath", "path", "Path") || firstText(location.path);
+  const targets = Array.isArray(input.targets) ? input.targets.map(value => firstText(value)).filter(Boolean).join(", ") : "";
+  const detail = read("CommandLine", "commandLine", "command_line", "command", "cmd") ||
+    (pattern ? [pattern, scope].filter(Boolean).join(" · ") : "") ||
+    read("url", "Url", "uri", "Uri") ||
+    read("Path", "TargetFile", "targetFile", "target_file", "absolutePath", "absolute_path", "file_path", "path",
+      "directoryPath", "DirectoryPath", "notebookPath", "NotebookPath") || firstText(location.path) ||
+    read("input", "Input") || targets || (title === tool.toolName ? "" : searchTitle(title));
+  return { kind: "tool", ...tool, detail: detail.replaceAll(/\s+/gu, " ").trim().slice(0, 240) };
 }
 
 function approvalDetails(call: Json) {
   const { kind: _kind, ...tool } = toolActivity(call);
-  const cwd = isObject(call.rawInput) ? call.rawInput.Cwd : undefined;
-  return { ...tool, detail: [tool.detail, typeof cwd === "string" && cwd.trim() ? `Working directory: ${cwd.trim()}` : ""]
+  const input = toolInput(call);
+  const cwd = firstText(input.Cwd, input.cwd, input.working_dir);
+  return { ...tool, detail: [tool.detail, cwd ? `Working directory: ${cwd}` : ""]
     .filter(Boolean).join("\n") };
 }
 
@@ -64,8 +106,7 @@ export class Turn {
     if (typeof id !== "string" || !id) return;
     this.#accepted = true;
     const previous = this.#calls.get(id);
-    const call = { ...previous, ...update };
-    if (isObject(previous?.rawInput) && isObject(update.rawInput)) call.rawInput = { ...previous.rawInput, ...update.rawInput };
+    const call = mergeCall(previous, update);
     this.#calls.set(id, call);
     const old = this.#tools.get(id);
     const details = toolActivity(call);
@@ -95,10 +136,10 @@ export class Turn {
     };
     const allow = once("allow_once"), deny = once("reject_once");
     const original = this.#calls.get(call.toolCallId);
-    if (!original && !call.title && !call.kind) return null;
+    if (!original && !firstText(call.name, call.title, call.kind)) return null;
     this.#accepted = true;
-    const merged = { ...original, ...call };
-    if (isObject(original?.rawInput) && isObject(call.rawInput)) merged.rawInput = { ...original.rawInput, ...call.rawInput };
+    const merged = mergeCall(original, call);
+    this.#calls.set(call.toolCallId, merged);
     if (allow) {
       const approved = options.settings.permission === ALWAYS_APPROVE ||
         (await options.requestApproval(approvalDetails(merged), signal)).decision === "allow";

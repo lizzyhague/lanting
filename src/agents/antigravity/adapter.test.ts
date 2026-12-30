@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { PathRedactor } from "../../attachments/redact.ts";
 import { featureIds, type UsageRequest } from "../../features/index.ts";
 import { GroupRuntime } from "../../group/runtime.ts";
 import { GroupService } from "../../group/service.ts";
@@ -13,7 +14,7 @@ import { DEFAULT_AGENT_SETTINGS, type AgentAdapter, type AgentEvent, type AgentS
 import { AntigravityAdapter, type AntigravityAdapterOptions } from "./adapter.ts";
 import { fakeAgy } from "./fake-agy.test-support.ts";
 import { ALWAYS_APPROVE } from "./settings.ts";
-import { toolActivity } from "./turn.ts";
+import { toolActivity, Turn } from "./turn.ts";
 
 async function setup(t: test.TestContext, scenario = "normal", extra: Partial<AntigravityAdapterOptions> = {}) {
   const fake = await fakeAgy(t, scenario);
@@ -70,6 +71,8 @@ test("streams only body text, folds pre-tool prose into notes and updates the sa
   const update = events.find(e => e.type === "activity.update");
   assert.ok(tool?.type === "activity" && update?.type === "activity.update");
   assert.equal(tool.activity.toolCallId, update.toolCallId);
+  assert.equal(tool.activity.toolName, "run_command");
+  assert.equal(update.activity.toolName, "run_command");
   assert.equal(update.activity.status, "failed");
   assert.equal(update.activity.output, "result");
   assert.ok(events.some(e => e.type === "activity" && e.activity.kind === "denied" &&
@@ -100,7 +103,7 @@ test("late tool input and repeated approvals retain the command and working dire
   } };
   const session = await fake.adapter.startSession(base);
   const events = await send(session, "late-details");
-  assert.deepEqual(asks, [{ toolName: "bash", detail: "echo late\nWorking directory: " + fake.options.cwd + "/outside" }]);
+  assert.deepEqual(asks, [{ toolName: "run_command", detail: "echo late\nWorking directory: " + fake.options.cwd + "/outside" }]);
   assert.ok(events.some(e => e.type === "activity.update" && e.activity.detail === "echo late"));
   await session.close();
   const repeated = await fake.adapter.startSession(base);
@@ -369,10 +372,110 @@ test("permanent group deletion succeeds for both new native IDs and absent legac
   assert.deepEqual((await fake.events()).filter(e => e.args?.[0] === "conversations").map(e => e.args[3]), [id, oldId]);
 });
 
-test("tool display retains command and file details with localized fallback names", () => {
-  assert.deepEqual(toolActivity({ kind: "execute", title: "Run", rawInput: { CommandLine: "echo   test" } }), { kind: "tool", toolName: "bash", detail: "echo test" });
-  assert.deepEqual(toolActivity({ kind: "edit", title: "Edit", rawInput: { TargetFile: "/work/file" } }), { kind: "tool", toolName: "Edit", detail: "/work/file" });
+test("tool display preserves native names and falls back to kinds instead of descriptive titles", () => {
+  const cases = [
+    { call: { name: "run_command", kind: "execute", title: "Run test", rawInput: { CommandLine: "echo   test" } }, name: "run_command", detail: "echo test" },
+    { call: { name: "read_file", kind: "read", title: "File ../file", rawInput: { Path: "/work/file" } }, name: "read_file", detail: "/work/file" },
+    { call: { name: "search_web", kind: "search", title: '"old query" on Web', rawInput: { query: '"Gemini" update' } }, name: "search_web", detail: '"Gemini" update' },
+    { call: { name: "grep_search", kind: "search", rawInput: { pattern: "needle", searchPath: "/work" } }, name: "grep_search", detail: "needle · /work" },
+    { call: { name: "edit_file", kind: "edit", rawInput: { TargetFile: "/work/file" } }, name: "edit_file", detail: "/work/file" },
+    { call: { name: "default_api:read_file", rawInput: { Path: "/work/file" } }, name: "default_api:read_file", detail: "/work/file" },
+    { call: { name: "  read_file  ", rawInput: { Path: "/work/file" } }, name: "read_file", detail: "/work/file" },
+    { call: { name: " ", kind: " execute ", title: "Run", rawInput: { CommandLine: "echo test" } }, name: "execute", detail: "echo test" },
+    { call: { kind: "edit", title: "Edit", rawInput: { TargetFile: "/work/file" } }, name: "edit", detail: "/work/file" },
+    { call: { name: "read_file", title: "read_file" }, name: "read_file", detail: "" },
+    { call: { name: "read_file", args: { Path: "/work/file" }, rawInput: { credential: "secret-data" } }, name: "read_file", detail: "/work/file" },
+    { call: { name: "read_file", args: { Path: "/old/file" }, rawInput: { Path: "/work/file" } }, name: "read_file", detail: "/work/file" },
+    { call: { name: "read_file", locations: [{ path: "/work/file" }] }, name: "read_file", detail: "/work/file" },
+    { call: { name: "unknown", rawInput: { credential: "secret-data", input: { secret: "secret-data" } } }, name: "unknown", detail: "" },
+    { call: { name: "unknown", rawInput: { targets: ["first", " ", null, 4, "second"] } }, name: "unknown", detail: "first, second" },
+  ];
+  for (const { call, name, detail } of cases) {
+    assert.deepEqual(toolActivity(call), { kind: "tool", toolName: name, detail });
+  }
   assert.equal(toolActivity({}).toolKey, "tool.generic");
+});
+
+test("tool details recognize structured command, query, URL and path aliases without dumping raw input", () => {
+  const groups = [
+    { keys: ["CommandLine", "commandLine", "command_line", "command", "cmd"], value: "echo   test", detail: "echo test" },
+    { keys: ["query", "Query", "pattern", "Pattern", "regex", "glob"], value: "needle", detail: "needle" },
+    { keys: ["url", "Url", "uri", "Uri"], value: "https://example.com", detail: "https://example.com" },
+    { keys: ["Path", "TargetFile", "targetFile", "target_file", "absolutePath", "absolute_path", "file_path", "path",
+      "directoryPath", "DirectoryPath", "notebookPath", "NotebookPath"], value: "/work/file", detail: "/work/file" },
+    { keys: ["input", "Input"], value: "continue", detail: "continue" },
+  ];
+  for (const { keys, value, detail } of groups) {
+    for (const key of keys) {
+      assert.equal(toolActivity({ name: "native_tool", rawInput: { [key]: value, credential: "secret-data" } }).detail, detail, key);
+    }
+  }
+  for (const key of ["searchPath", "SearchPath", "searchDirectory", "SearchDirectory", "directoryPath", "DirectoryPath", "path", "Path"]) {
+    assert.equal(toolActivity({ name: "grep_search", rawInput: { pattern: "needle", [key]: "/work" } }).detail, "needle · /work", key);
+  }
+  assert.equal(toolActivity({ name: "grep_search", rawInput: { pattern: "needle" }, locations: [{ path: "/work" }] }).detail, "needle · /work");
+  assert.equal(toolActivity({ name: "run_command", rawInput: { command: " ", cmd: "echo test" } }).detail, "echo test");
+  assert.equal(toolActivity({ name: "search_web", rawInput: { query: "x".repeat(300) } }).detail, "x".repeat(240));
+});
+
+test("search title fallback removes Go quoting and the provider suffix", () => {
+  for (const provider of ["Web", "Code Search", "Moma"]) {
+    assert.equal(toolActivity({ name: "search_web", title: `${JSON.stringify('"Gemini" update')} on ${provider}` }).detail, '"Gemini" update');
+  }
+  assert.equal(toolActivity({ name: "search_web", title: String.raw`"\u4f60\u597d\x20\U0001f600\nnews" on Web` }).detail, "你好 😀 news");
+  assert.equal(toolActivity({ name: "search_web", title: `${JSON.stringify(String.raw`literal\x20`)} on Web` }).detail, String.raw`literal\x20`);
+  assert.equal(toolActivity({ name: "custom_tool", title: "Ordinary tool description" }).detail, "Ordinary tool description");
+});
+
+test("file details use the structured absolute path so attachment redaction never sees the relative title", () => {
+  const path = "/uploads/blobs/ab/file.jpg";
+  const redactor = new PathRedactor(new Map([[path, "screenshot.jpg"]]));
+  const activity = toolActivity({ name: "read_file", kind: "read", title: "File ../../uploads/blobs/ab/file.jpg", rawInput: { Path: path }, locations: [{ path }] });
+  assert.deepEqual(redactor.redactDeep(activity), { kind: "tool", toolName: "read_file", detail: "screenshot.jpg" });
+});
+
+test("empty tool updates and permissions retain native names, locations and partial input", async () => {
+  const turn = new Turn();
+  const calls = [
+    { toolCallId: "file", name: "read_file", kind: "read", title: "File ../file", locations: [{ path: "/work/file" }] },
+    { toolCallId: "search", name: "grep_search", kind: "search", title: "Search", rawInput: { pattern: "needle" }, args: { directoryPath: "/work" } },
+    { toolCallId: "title", name: "search_web", kind: "search", title: '"fallback query" on Web' },
+  ];
+  for (const call of calls) turn.update({ sessionUpdate: "tool_call", ...call });
+  for (const call of calls) turn.update({ sessionUpdate: "tool_call_update", toolCallId: call.toolCallId,
+    name: "", kind: " ", title: "", rawInput: { credential: "secret-data" }, args: { ignored: true }, locations: [], status: "completed" });
+  const asks: { toolName: string; detail: string }[] = [];
+  const result = await turn.permission({ toolCall: { toolCallId: "file", name: "", kind: "", title: "", locations: [], args: { cwd: "/work" } },
+    options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] },
+    { ...options("/work"), requestApproval: async ask => { asks.push(ask); return { decision: "allow", message: "" }; } }, new AbortController().signal);
+  assert.equal(result, "once");
+  assert.deepEqual(asks, [{ toolName: "read_file", detail: "/work/file\nWorking directory: /work" }]);
+  turn.finish({ stopReason: "end_turn" });
+  const events: AgentEvent[] = [];
+  for await (const event of turn.events) events.push(event);
+  const updates = events.filter(event => event.type === "activity.update");
+  assert.deepEqual(updates.map(event => [event.activity.toolName, event.activity.detail, event.activity.status]), [
+    ["read_file", "/work/file", "completed"], ["grep_search", "needle · /work", "completed"], ["search_web", "fallback query", "completed"],
+  ]);
+  assert.ok(!JSON.stringify(events).includes("secret-data"));
+});
+
+test("name-only permission metadata is accepted and retained for later updates with cwd aliases", async () => {
+  for (const key of ["Cwd", "cwd", "working_dir"]) {
+    const turn = new Turn();
+    const asks: { toolName: string; detail: string }[] = [];
+    const result = await turn.permission({ toolCall: { toolCallId: "command", name: "run_command", args: { command: "echo test", [key]: "/work" } },
+      options: [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] },
+      { ...options("/work"), requestApproval: async ask => { asks.push(ask); return { decision: "allow", message: "" }; } }, new AbortController().signal);
+    assert.equal(result, "once");
+    assert.deepEqual(asks, [{ toolName: "run_command", detail: "echo test\nWorking directory: /work" }]);
+    turn.update({ sessionUpdate: "tool_call_update", toolCallId: "command", name: "", args: { credential: "secret-data" } });
+    turn.finish({ stopReason: "end_turn" });
+    const events: AgentEvent[] = [];
+    for await (const event of turn.events) events.push(event);
+    assert.ok(events.some(event => event.type === "activity" && event.activity.toolName === "run_command" && event.activity.detail === "echo test"));
+    assert.ok(!JSON.stringify(events).includes("secret-data"));
+  }
 });
 
 test("a busy turn can be cancelled even without output and opening shutdown leaves no ACP group", async t => {
