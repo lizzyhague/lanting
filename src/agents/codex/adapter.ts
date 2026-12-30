@@ -8,7 +8,6 @@ import {
   type AgentSession,
   type ApprovalAnswer,
   type ApprovalAsk,
-  genericTool,
   localizedPermission,
   type ModelOption,
   type PermissionOption,
@@ -188,11 +187,14 @@ function asOwnSession(session: AgentSession): CodexSession {
 
 type TokenUsageListener = (threadId: string, tokenUsage: unknown) => void;
 
+type ToolActivity = { kind: "tool"; detail: string; toolCallId?: string } & ToolName;
+
 type Turn = {
   channel: EventChannel<AgentEvent>;
   id: string | null;
   /** The latest completed agentMessage; becomes progress info when the next tool call appears. */
   pending: string;
+  tools: Map<string, ToolActivity>;
   lastError: string | null;
   interruptRequested: boolean;
 };
@@ -296,6 +298,7 @@ class CodexSession implements AgentSession {
       channel: new EventChannel<AgentEvent>(),
       id: null,
       pending: "",
+      tools: new Map(),
       lastError: null,
       interruptRequested: false,
     };
@@ -389,17 +392,32 @@ class CodexSession implements AgentSession {
       case "item/agentMessage/delta":
         if (typeof params.delta === "string") this.#push({ type: "text", delta: params.delta });
         return;
-      case "item/started": {
-        const activity = toolActivity(asObject(params.item));
-        if (!activity) return;
+      case "item/started":
+      case "item/completed": {
+        const item = asObject(params.item);
+        if (message.method === "item/completed" && item?.type === "agentMessage" && typeof item.text === "string") {
+          turn.pending = item.text;
+          return;
+        }
+        const next = toolActivity(item);
+        if (!next) return;
+        const itemId = typeof item?.id === "string" && item.id.trim() ? item.id : null;
+        const previous = itemId ? turn.tools.get(itemId) : undefined;
+        const activity: ToolActivity = {
+          ...next,
+          ...(itemId ? { toolCallId: itemId } : {}),
+          detail: next.detail || previous?.detail || "",
+        };
+        if (itemId) turn.tools.set(itemId, activity);
+        if (previous && itemId) {
+          if (activity.detail !== previous.detail || activity.toolName !== previous.toolName) {
+            this.#push({ type: "activity.update", toolCallId: itemId, activity });
+          }
+          return;
+        }
         if (turn.pending.trim()) this.#push({ type: "activity", activity: { kind: "note", text: turn.pending } });
         turn.pending = "";
         this.#push({ type: "activity", activity });
-        return;
-      }
-      case "item/completed": {
-        const item = asObject(params.item);
-        if (item?.type === "agentMessage" && typeof item.text === "string") turn.pending = item.text;
         return;
       }
       case "error": {
@@ -557,18 +575,18 @@ function readApproval(method: string, params: JsonObject): ParsedApproval | null
     const network = asObject(params.networkApprovalContext);
     const target = network && typeof network.host === "string" ? `Network: ${String(network.protocol ?? "")} ${network.host}` : "";
     return {
-      ask: { ...genericTool("tool.command"), detail: [command, target, reason].filter(Boolean).join("\n") },
+      ask: { toolName: "commandExecution", detail: [command, target, reason].filter(Boolean).join("\n") },
       respond: decision,
     };
   }
   if (method === "item/fileChange/requestApproval") {
-    return { ask: { ...genericTool("tool.editFiles"), detail: reason }, respond: decision };
+    return { ask: { toolName: "fileChange", detail: reason }, respond: decision };
   }
   if (method === "item/permissions/requestApproval") {
     const permissions = asObject(params.permissions) ?? {};
     return {
       ask: {
-        ...genericTool("tool.extendPermissions"),
+        toolName: "permissions",
         detail: [reason, JSON.stringify(permissions).slice(0, 600)].filter(Boolean).join("\n"),
       },
       respond: (answer) => {
@@ -584,29 +602,39 @@ function readApproval(method: string, params: JsonObject): ParsedApproval | null
 }
 
 /** Condenses a Codex tool ThreadItem into one line of progress info; returns null for non-tools. */
-export function toolActivity(item: JsonObject | null): ({ kind: "tool"; detail: string } & ToolName) | null {
+export function toolActivity(item: JsonObject | null): ToolActivity | null {
   if (!item || typeof item.type !== "string") return null;
   const clip = (value: unknown) =>
     typeof value === "string" ? value.replaceAll(/\s+/gu, " ").trim().slice(0, 240) : "";
   switch (item.type) {
     case "commandExecution":
-      return { kind: "tool", ...genericTool("tool.command"), detail: clip(item.command) };
+      return { kind: "tool", toolName: item.type, detail: clip(item.command) };
     case "fileChange": {
       const paths = Array.isArray(item.changes)
         ? item.changes.map((change) => asObject(change)?.path).filter((value) => typeof value === "string")
         : [];
-      return { kind: "tool", ...genericTool("tool.editFiles"), detail: clip(paths.join(", ")) };
+      return { kind: "tool", toolName: item.type, detail: clip(paths.join(", ")) };
     }
     case "webSearch": {
       const action = asObject(item.action);
-      return { kind: "tool", ...genericTool("tool.web"), detail: clip(item.query ?? action?.query ?? action?.url) };
+      const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+      let detail: string;
+      if (action?.type === "findInPage" || action?.type === "find_in_page") {
+        detail = [text(action.pattern) || text(item.query), text(action.url)].filter(Boolean).join(" · ");
+      } else if (action?.type === "openPage" || action?.type === "open_page") {
+        detail = text(action.url) || text(item.query);
+      } else {
+        const queries = Array.isArray(action?.queries) ? action.queries.map(text).filter(Boolean).join(", ") : "";
+        detail = text(action?.query) || queries || text(item.query) || text(action?.url);
+      }
+      return { kind: "tool", toolName: item.type, detail: clip(detail) };
     }
     case "mcpToolCall":
       return { kind: "tool", toolName: [item.server, item.tool].filter(Boolean).join(" · ") || "MCP", detail: "" };
     case "dynamicToolCall":
       return { kind: "tool", ...toolNameOr([item.namespace, item.tool].filter(Boolean).join(" · "), "tool.generic"), detail: "" };
     case "imageView":
-      return { kind: "tool", ...genericTool("tool.viewImage"), detail: clip(item.path) };
+      return { kind: "tool", toolName: item.type, detail: clip(item.path) };
     default:
       return null;
   }

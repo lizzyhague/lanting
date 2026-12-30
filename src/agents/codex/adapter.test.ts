@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import type { AgentEvent, ApprovalAsk, SessionOptions } from "../types.ts";
-import { CodexAdapter } from "./adapter.ts";
+import { CodexAdapter, toolActivity } from "./adapter.ts";
 
 /** Fake codex app-server: in one round it says an interim line, runs a command needing approval, then gives the final answer. */
 const FAKE_APP_SERVER = `#!/usr/bin/env node
@@ -97,6 +97,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const n = (method, params) => send({ method, params: { threadId: "thread-1", turnId, ...params } });
     n("turn/started", { turn: { id: turnId } });
     if (text === "hang") return;
+    if (text.startsWith("events:")) {
+      for (const event of JSON.parse(text.slice("events:".length))) n(event.method, event.params);
+      n("turn/completed", { turn: { id: turnId, status: "completed", error: null } });
+      return;
+    }
+    if (text === "file approval" || text === "permissions approval") {
+      globalThis.pendingTurn = turnId;
+      send({ id: "approval-1", method: text === "file approval"
+        ? "item/fileChange/requestApproval" : "item/permissions/requestApproval",
+        params: { threadId: "thread-1", turnId, reason: "Allow changes", permissions: { network: { enabled: true } } } });
+      return;
+    }
     n("item/agentMessage/delta", { itemId: "m1", delta: "Let me check" });
     n("item/completed", { item: { type: "agentMessage", id: "m1", text: "Let me check" } });
     n("item/started", { item: { type: "commandExecution", id: "c1", command: "ls -la" } });
@@ -106,7 +118,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (m.id === "approval-1") {
     const turnId = globalThis.pendingTurn;
     const n = (method, params) => send({ method, params: { threadId: "thread-1", turnId, ...params } });
-    const answer = m.result.decision + "|" + instructions;
+    const answer = (m.result.decision ?? JSON.stringify(m.result)) + "|" + instructions;
     n("item/agentMessage/delta", { itemId: "m2", delta: answer });
     n("item/completed", { item: { type: "agentMessage", id: "m2", text: answer } });
     n("turn/completed", { turn: { id: turnId, status: "completed", error: null } });
@@ -174,10 +186,114 @@ test("a Codex turn streams text, records tool activity, asks for approval, and e
   const events = await collect(session.send("hello"));
   assert.deepEqual(events.filter((event) => event.type === "activity").map((event) => event.activity), [
     { kind: "note", text: "Let me check" },
-    { kind: "tool", toolName: "Command", toolKey: "tool.command", detail: "ls -la" },
+    { kind: "tool", toolName: "commandExecution", detail: "ls -la", toolCallId: "c1" },
   ]);
-  assert.deepEqual(asks, [{ toolName: "Command", toolKey: "tool.command", detail: "ls -la" }]);
+  assert.deepEqual(asks, [{ toolName: "commandExecution", detail: "ls -la" }]);
   assert.deepEqual(events.at(-1), { type: "end", outcome: "completed", text: "accept|group rules" });
+});
+
+test("Codex tool activities preserve native names and keep arguments in details", () => {
+  const cases = [
+    { item: { type: "commandExecution", command: "ls -la" }, toolName: "commandExecution", detail: "ls -la" },
+    { item: { type: "fileChange", changes: [{ path: "src/main.ts" }, { path: "src/main.test.ts" }] },
+      toolName: "fileChange", detail: "src/main.ts, src/main.test.ts" },
+    { item: { type: "webSearch", query: "Node.js documentation" }, toolName: "webSearch", detail: "Node.js documentation" },
+    { item: { type: "imageView", path: "diagram.png" }, toolName: "imageView", detail: "diagram.png" },
+    { item: { type: "mcpToolCall", server: "docs", tool: "search" }, toolName: "docs · search", detail: "" },
+    { item: { type: "dynamicToolCall", namespace: "functions", tool: "exec" }, toolName: "functions · exec", detail: "" },
+  ];
+  for (const { item, toolName, detail } of cases) {
+    assert.deepEqual(toolActivity(item), { kind: "tool", toolName, detail });
+  }
+  assert.equal(toolActivity({ type: "agentMessage", text: "Hello" }), null);
+});
+
+test("Codex web activities extract nonempty search terms, URLs, and page patterns", () => {
+  const url = "https://example.com/docs";
+  const cases = [
+    { query: "", action: { type: "openPage", url }, detail: url },
+    { query: " ", action: { type: "open_page", url }, detail: url },
+    { query: "fallback", action: { type: "openPage", url: " " }, detail: "fallback" },
+    { query: "old query", action: { type: "search", query: "actual query" }, detail: "actual query" },
+    { query: "", action: { type: "search", query: " ", queries: [" first ", "", " ", null, 7, "second"] }, detail: "first, second" },
+    { query: "", action: { type: "findInPage", pattern: "keyword", url }, detail: `keyword · ${url}` },
+    { query: "", action: { type: "find_in_page", pattern: "keyword", url }, detail: `keyword · ${url}` },
+    { query: "fallback", action: { type: "findInPage", pattern: " ", url }, detail: `fallback · ${url}` },
+    { query: "fallback", action: { type: "search", queries: ["", null] }, detail: "fallback" },
+    { query: "top-level query", action: null, detail: "top-level query" },
+    { query: " top-level\n query ", detail: "top-level query" },
+    { query: "", action: { type: "other", url }, detail: url },
+    { query: " ", action: {}, detail: "" },
+    { query: "x".repeat(300), detail: "x".repeat(240) },
+  ];
+  for (const { detail, ...fields } of cases) {
+    assert.deepEqual(toolActivity({ type: "webSearch", ...fields }), { kind: "tool", toolName: "webSearch", detail });
+  }
+});
+
+test("completed Codex tools fill in details by item id without duplicating activities or consuming the final reply", async (t) => {
+  const { adapter, options } = await setup(t);
+  const session = await adapter.startSession(options);
+  t.after(() => session.close());
+  const notifications = [
+    { method: "item/completed", params: { item: { type: "agentMessage", text: "Let me search" } } },
+    { method: "item/started", params: { item: { type: "webSearch", id: "search-1", query: "", action: null } } },
+    { method: "item/started", params: { item: { type: "webSearch", id: "search-2", query: "keep this query" } } },
+    { method: "item/agentMessage/delta", params: { delta: "Answer" } },
+    { method: "item/completed", params: { item: { type: "agentMessage", text: "Answer" } } },
+    { method: "item/completed", params: { item: { type: "webSearch", id: "search-2", query: " " } } },
+    { method: "item/completed", params: { item: { type: "webSearch", id: "search-1", query: "",
+      action: { type: "openPage", url: "https://example.com/docs" } } } },
+    { method: "item/completed", params: { item: { type: "webSearch", id: "search-1", query: "",
+      action: { type: "openPage", url: "https://example.com/docs" } } } },
+  ];
+  const events = await collect(session.send(`events:${JSON.stringify(notifications)}`));
+  assert.deepEqual(events, [
+    { type: "activity", activity: { kind: "note", text: "Let me search" } },
+    { type: "activity", activity: { kind: "tool", toolName: "webSearch", toolCallId: "search-1", detail: "" } },
+    { type: "activity", activity: { kind: "tool", toolName: "webSearch", toolCallId: "search-2", detail: "keep this query" } },
+    { type: "text", delta: "Answer" },
+    { type: "activity.update", toolCallId: "search-1", activity: {
+      kind: "tool", toolName: "webSearch", toolCallId: "search-1", detail: "https://example.com/docs",
+    } },
+    { type: "end", outcome: "completed", text: "Answer" },
+  ]);
+});
+
+test("a Codex tool first seen on completion is recorded and can be updated", async (t) => {
+  const { adapter, options } = await setup(t);
+  const session = await adapter.startSession(options);
+  t.after(() => session.close());
+  const notifications = [
+    { method: "item/completed", params: { item: { type: "agentMessage", text: "Searching" } } },
+    { method: "item/completed", params: { item: { type: "webSearch", id: "search-1", query: "first query" } } },
+    { method: "item/completed", params: { item: { type: "webSearch", id: "search-1", query: "updated query" } } },
+    { method: "item/completed", params: { item: { type: "agentMessage", text: "Done" } } },
+  ];
+  assert.deepEqual(await collect(session.send(`events:${JSON.stringify(notifications)}`)), [
+    { type: "activity", activity: { kind: "note", text: "Searching" } },
+    { type: "activity", activity: { kind: "tool", toolName: "webSearch", toolCallId: "search-1", detail: "first query" } },
+    { type: "activity.update", toolCallId: "search-1", activity: {
+      kind: "tool", toolName: "webSearch", toolCallId: "search-1", detail: "updated query",
+    } },
+    { type: "end", outcome: "completed", text: "Done" },
+  ]);
+});
+
+test("Codex file and permissions approvals keep native English names and their existing responses", async (t) => {
+  const { adapter, options, asks } = await setup(t);
+  const session = await adapter.startSession(options);
+  t.after(() => session.close());
+  assert.deepEqual((await collect(session.send("file approval"))).at(-1), {
+    type: "end", outcome: "completed", text: "accept|group rules",
+  });
+  assert.deepEqual((await collect(session.send("permissions approval"))).at(-1), {
+    type: "end", outcome: "completed", text: '{"permissions":{"network":{"enabled":true}},"scope":"turn"}|group rules',
+  });
+  assert.deepEqual(asks, [
+    { toolName: "fileChange", detail: "Allow changes" },
+    { toolName: "permissions", detail: 'Allow changes\n{"network":{"enabled":true}}' },
+  ]);
 });
 
 test("interrupting a Codex turn ends it as interrupted, and resume keeps the thread id", async (t) => {
