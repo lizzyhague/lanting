@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { AgentFeatures, UsagePart, UsageWindow } from "../../features/index.ts";
-import { localText } from "../../i18n/text.ts";
+import { LocalizedError, localText } from "../../i18n/text.ts";
 import { CatalogCache } from "../catalog-cache.ts";
 import { EventChannel } from "../event-channel.ts";
 import {
@@ -16,7 +16,9 @@ import {
   type ApprovalAnswer,
   deniedMessage,
   genericTool,
+  localizedMode,
   localizedPermission,
+  type ModeOption,
   type ModelOption,
   type PermissionOption,
   type SessionOptions,
@@ -52,21 +54,59 @@ const MAX_CLI_STDERR_BYTES = 16 * 1024;
 /** Grok tools that ask the user a question directly. In the group chat questions go in the reply, so these requests are always cancelled. */
 const HUMAN_TOOL_NAMES = new Set(["ask_user_question", "ask_user", "request_user_input", "elicitation"]);
 
+const PERMISSION_ASK = "ask";
+const PERMISSION_ACCEPT_EDITS = "acceptEdits";
+const PERMISSION_AUTO = "auto";
+const PERMISSION_DONT_ASK = "dontAsk";
+const ALWAYS_APPROVE = "always-approve";
+
+type ActiveGrokPermission =
+  | typeof PERMISSION_ASK
+  | typeof PERMISSION_ACCEPT_EDITS
+  | typeof PERMISSION_AUTO
+  | typeof ALWAYS_APPROVE;
+
+const ACTIVE_PERMISSIONS = new Set<string>([
+  PERMISSION_ASK,
+  PERMISSION_ACCEPT_EDITS,
+  PERMISSION_AUTO,
+  ALWAYS_APPROVE,
+]);
+
 /**
- * As in Grok Remote there are only two levels. With always-approve the session opens with yoloMode,
- * and approvals that still reach lanting (except direct questions) are allowed automatically.
+ * Five permission levels: ask (default), acceptEdits (via --permission-mode acceptEdits),
+ * auto (via ACP _meta.autoMode), dontAsk (kept visible but disabled until Grok CLI stops prompting),
+ * and always-approve (yoloMode plus automatic allow_once for remaining non-question approvals).
  */
 export const GROK_PERMISSIONS: readonly PermissionOption[] = [
-  localizedPermission({ id: "ask", label: localText("permission.ask"), description: localText("permission.grok.ask") }),
+  localizedPermission({ id: PERMISSION_ASK, label: localText("permission.ask"), description: localText("permission.grok.ask") }),
+  localizedPermission({ id: PERMISSION_ACCEPT_EDITS, label: "Accept edits", description: localText("permission.grok.acceptEdits") }),
+  localizedPermission({ id: PERMISSION_AUTO, label: "Auto", description: localText("permission.grok.auto") }),
   localizedPermission({
-    id: "always-approve",
+    id: PERMISSION_DONT_ASK,
+    label: localText("permission.grok.dontAskUnavailable"),
+    description: localText("permission.grok.dontAsk"),
+    disabled: true,
+  }),
+  localizedPermission({
+    id: ALWAYS_APPROVE,
     label: "Always approve",
     description: localText("permission.grok.alwaysApprove"),
     danger: true,
   }),
 ];
 
-const ALWAYS_APPROVE = "always-approve";
+const DEFAULT_MODE = "default";
+
+/** Native session modes applied through ACP session/set_mode independently of permission levels. */
+export const GROK_MODES: readonly ModeOption[] = [
+  localizedMode({ id: DEFAULT_MODE, label: "Agent", description: localText("mode.grok.default") }),
+  localizedMode({ id: "plan", label: "Plan", description: localText("mode.grok.plan") }),
+  localizedMode({ id: "ask", label: "Ask", description: localText("mode.grok.ask") }),
+];
+
+const ACTIVE_MODES = new Set<string>(GROK_MODES.filter((item) => !item.disabled).map((item) => item.id));
+const COMMON_LATEST_FAMILIES = ["claude-opus", "claude-fable"] as const;
 
 export class GrokAdapter implements AgentAdapter {
   readonly kind = "grok";
@@ -76,6 +116,7 @@ export class GrokAdapter implements AgentAdapter {
     compact: (session) => asOwnSession(session).compact(),
     deleteSession: (nativeId, cwd, useProxy) => this.#deleteSession(nativeId, cwd, useProxy),
     models: async (cwd, useProxy) => (await this.#catalog(cwd, useProxy)).models,
+    modes: async (cwd, useProxy) => (await this.#catalog(cwd, useProxy)).modes ?? [],
     permissions: async (cwd, useProxy) => (await this.#catalog(cwd, useProxy)).permissions,
     usage: (request) => this.#usage(request.nativeId, request.cwd, request.useProxy),
   };
@@ -96,7 +137,11 @@ export class GrokAdapter implements AgentAdapter {
       const client = new AcpClient(child);
       try {
         if (child.pid === undefined) throw new Error("Cannot start Grok.");
-        return { models: modelOptions(await client.initialize()), permissions: [...GROK_PERMISSIONS] };
+        return {
+          models: modelOptions(await client.initialize()),
+          permissions: [...GROK_PERMISSIONS],
+          modes: [...GROK_MODES],
+        };
       } finally {
         await client.close();
         await terminateGroup(child);
@@ -237,18 +282,23 @@ class GrokSession implements AgentSession {
     adapter: GrokAdapterOptions,
     onContext: ContextListener,
   ): Promise<GrokSession> {
-    const child = spawnGrok(adapter.executable, options.cwd, options.useProxy, adapter.grokHome);
+    const permission = resolvePermission(options.settings.permission);
+    const mode = resolveMode(options.settings.mode);
+    const child = spawnGrok(adapter.executable, options.cwd, options.useProxy, adapter.grokHome, permission);
     const session = new GrokSession(child, options, onContext, adapter.contextTimeoutMs ?? CONTEXT_TIMEOUT_MS);
-    const yolo = options.settings.permission === ALWAYS_APPROVE;
+    const yolo = permission === ALWAYS_APPROVE;
+    const auto = permission === PERMISSION_AUTO;
     try {
       if (child.pid === undefined) throw new Error("Cannot start Grok.");
       await session.#client.initialize();
       if (sessionId) {
-        await session.#client.sessionResume(sessionId, options.cwd, yolo);
+        await session.#client.sessionResume(sessionId, options.cwd, yolo, auto);
         session.#sessionId = sessionId;
       } else {
-        session.#sessionId = await session.#client.sessionNew(options.cwd, yolo, options.systemPrompt);
+        session.#sessionId = await session.#client.sessionNew(options.cwd, yolo, options.systemPrompt, auto);
       }
+      // Explicitly apply the target mode (including "default") so resumed sessions don't retain an older mode.
+      await session.#client.sessionSetMode(session.#sessionId, mode);
       const { model, effort } = options.settings;
       if (model) await session.#client.sessionSetModel(session.#sessionId, model, effort);
       return session;
@@ -408,13 +458,31 @@ function grokEnvironment(useProxy?: boolean, grokHome?: string): NodeJS.ProcessE
   return env;
 }
 
+function resolvePermission(permission: string | null): ActiveGrokPermission {
+  if (permission === null) return PERMISSION_ASK;
+  if (ACTIVE_PERMISSIONS.has(permission)) return permission as ActiveGrokPermission;
+  throw new LocalizedError(localText("error.grokPermissionUnavailable", { permission }));
+}
+
+function resolveMode(mode: string | null | undefined): string {
+  if (mode === undefined || mode === null) return DEFAULT_MODE;
+  if (ACTIVE_MODES.has(mode)) return mode;
+  throw new LocalizedError(localText("error.grokModeUnavailable", { mode }));
+}
+
+function grokAgentArgs(permission?: ActiveGrokPermission): string[] {
+  const prefix = permission === PERMISSION_ACCEPT_EDITS ? ["--permission-mode", PERMISSION_ACCEPT_EDITS] : [];
+  return [...prefix, "agent", "--no-leader", "stdio"];
+}
+
 function spawnGrok(
   executable: string,
   cwd: string,
   useProxy?: boolean,
   grokHome?: string,
+  permission?: ActiveGrokPermission,
 ): ChildProcessWithoutNullStreams {
-  const child = spawn(executable, ["agent", "--no-leader", "stdio"], {
+  const child = spawn(executable, grokAgentArgs(permission), {
     cwd,
     env: grokEnvironment(useProxy, grokHome),
     stdio: ["pipe", "pipe", "pipe"],
@@ -494,11 +562,11 @@ async function runGrokCommand(
   }
 }
 
-/** Reads `_meta.modelState.availableModels` from the initialize response, as Grok Remote does. */
+/** Reads `_meta.modelState.availableModels` from the initialize response, preserving order and tagging common models. */
 export function modelOptions(initialize: unknown): ModelOption[] {
   const models = objectField(objectField(objectField(initialize)._meta).modelState).availableModels;
   if (!Array.isArray(models)) return [];
-  return models.flatMap((entry) => {
+  const parsed = models.flatMap((entry) => {
     const model = objectField(entry);
     if (typeof model.modelId !== "string" || !model.modelId) return [];
     const efforts = objectField(model._meta).reasoningEfforts;
@@ -511,6 +579,80 @@ export function modelOptions(initialize: unknown): ModelOption[] {
         : [],
     }];
   });
+  const commonIds = selectCommonModelIds(parsed.map((model) => model.id));
+  return parsed.map((model) => ({
+    ...model,
+    group: commonIds.has(model.id) ? "common" : "more",
+  }));
+}
+
+type ParsedVersion = {
+  parts: number[];
+  /** True when non-version tags or 8-digit calendar dates follow the numeric version. */
+  hasSuffix: boolean;
+};
+
+function selectCommonModelIds(ids: readonly string[]): Set<string> {
+  const common = new Set<string>();
+  for (const id of ids) {
+    const lower = id.toLowerCase();
+    if (lower === "default" || lower === "grok" || lower.startsWith("grok-")) common.add(id);
+  }
+  for (const family of COMMON_LATEST_FAMILIES) {
+    const latest = latestModelIdInFamily(ids, family);
+    if (latest) common.add(latest);
+  }
+  return common;
+}
+
+function matchesFamily(id: string, family: string): boolean {
+  const lower = id.toLowerCase();
+  return lower === family || lower.startsWith(`${family}-`);
+}
+
+function parseFamilyVersion(id: string, family: string): ParsedVersion | null {
+  const lower = id.toLowerCase();
+  if (!lower.startsWith(`${family}-`)) return null;
+  const rest = lower.slice(family.length + 1);
+  if (!rest) return null;
+  const tokens = rest.split(/[.-]/u);
+  const parts: number[] = [];
+  let index = 0;
+  for (; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    // Stop before 8-digit calendar date snapshots (YYYYMMDD) or non-numeric tags.
+    if (!/^\d+$/u.test(token) || token.length >= 8) break;
+    parts.push(Number(token));
+  }
+  if (parts.length === 0) return null;
+  return { parts, hasSuffix: index < tokens.length };
+}
+
+function compareParsedVersion(a: ParsedVersion, b: ParsedVersion): number {
+  const length = Math.max(a.parts.length, b.parts.length);
+  for (let i = 0; i < length; i += 1) {
+    const diff = (a.parts[i] ?? 0) - (b.parts[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  // Prefer bare canonical ids over suffixed variants when numeric versions match.
+  if (a.hasSuffix !== b.hasSuffix) return a.hasSuffix ? -1 : 1;
+  return 0;
+}
+
+function latestModelIdInFamily(ids: readonly string[], family: string): string | null {
+  const candidates = ids.filter((id) => matchesFamily(id, family));
+  if (candidates.length === 0) return null;
+  let bestId: string | null = null;
+  let bestVersion: ParsedVersion | null = null;
+  for (const id of candidates) {
+    const parsed = parseFamilyVersion(id, family);
+    if (!parsed) continue;
+    if (!bestVersion || compareParsedVersion(parsed, bestVersion) > 0) {
+      bestId = id;
+      bestVersion = parsed;
+    }
+  }
+  return bestId ?? candidates[0]!;
 }
 
 /** Parses `grok usage --json` plan quota. Missing percentage stays unknown when period or reset time is present. */

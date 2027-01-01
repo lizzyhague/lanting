@@ -296,6 +296,9 @@ window.lantingStrings = {
   "setting.proxy": { zh: "使用代理", en: "Use proxy" },
   "setting.noProxy": { zh: "此部署未配置代理", en: "This deployment has no proxy configured" },
   "setting.permission": { zh: "权限", en: "Permission" },
+  "setting.mode": { zh: "模式", en: "Mode" },
+  "setting.modelGroup.common": { zh: "常用", en: "Common" },
+  "setting.modelGroup.more": { zh: "更多", en: "More" },
   "setting.default": { zh: "默认", en: "Default" },
   "setting.notConnected": { zh: "（未接入）", en: "(not connected)" },
   "setting.unsupported": { zh: "（不支持）", en: "(not supported)" },
@@ -578,7 +581,29 @@ window.lantingStrings = {
     en: "Automatically allow each approval request from OpenCode once. OpenCode's permission configuration still determines which actions are allowed, denied, or sent for approval.",
   },
   "permission.grok.ask": { zh: "需要确认的工具调用都由群主在网页上批准。", en: "Tool calls that need confirmation are decided by you on the web page." },
+  "permission.grok.acceptEdits": {
+    zh: "自动放行工作区内的文件编辑，非只读命令仍逐次确认。",
+    en: "Automatically allows file edits in the workspace; non-read-only commands still ask for confirmation.",
+  },
+  "permission.grok.auto": {
+    zh: "由安全审查自动放行常规操作，高风险或无法判定时仍会询问。",
+    en: "Automatically allows routine actions after safety review; high-risk or uncertain actions still ask for confirmation.",
+  },
+  "permission.grok.dontAskUnavailable": { zh: "Don't ask（当前不可用）", en: "Don't ask (unavailable)" },
+  "permission.grok.dontAsk": {
+    zh: "当前 Grok CLI 版本的 Don't ask 仍会发起审批请求，暂时不可选。",
+    en: "In the current Grok CLI version, Don't ask still prompts for approval and is temporarily unavailable.",
+  },
   "permission.grok.alwaysApprove": { zh: "工具调用不再逐次确认，直接放行。", en: "Tool calls are allowed without confirmation." },
+  "mode.grok.default": { zh: "默认 Agent 模式，正常执行读写与工具调用。", en: "Default Agent mode for normal reading, editing and tool use." },
+  "mode.grok.plan": {
+    zh: "先研究并制定方案，限制直接修改代码文件；可与权限档位叠加。",
+    en: "Researches and plans before making changes, restricting direct code edits; stacks with permission levels.",
+  },
+  "mode.grok.ask": {
+    zh: "Grok 原生 Ask 会话模式，偏重问答讨论；需要审批的操作仍会询问。",
+    en: "Grok's native Ask session mode focused on Q&A; actions needing approval still ask.",
+  },
   "permission.codex.readOnly": { zh: "只读", en: "Read only" },
   "permission.codex.workspace": { zh: "自动（可修改项目）", en: "Auto (can edit the project)" },
   "permission.codex.fullAccess": { zh: "完全访问", en: "Full access" },
@@ -689,6 +714,14 @@ window.lantingStrings = {
   "error.kimiLogin": {
     zh: "Kimi Code 需要重新登录：请在服务器上运行 kimi login。",
     en: "Kimi Code needs to sign in again: run kimi login on the server.",
+  },
+  "error.grokPermissionUnavailable": {
+    zh: "Grok Build 的权限档位「{permission}」当前不可用，请在设置中更换其他档位。",
+    en: "Grok Build permission level \"{permission}\" is currently unavailable; choose another level in settings.",
+  },
+  "error.grokModeUnavailable": {
+    zh: "Grok Build 的会话模式「{mode}」不受支持，请在设置中更换其他模式。",
+    en: "Grok Build session mode \"{mode}\" isn't supported; choose another mode in settings.",
   },
   "error.opencodeLogin": {
     zh: "所选模型需要身份验证：请在服务器上运行 opencode auth login。",

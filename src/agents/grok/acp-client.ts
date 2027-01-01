@@ -90,11 +90,17 @@ export class AcpClient extends EventEmitter {
    * rules are appended to the system prompt and sent only with session/new; session/resume doesn't carry them again,
    * so resuming doesn't append them twice.
    */
-  async sessionNew(cwd: string, yoloMode: boolean, rules: string): Promise<string> {
+  async sessionNew(
+    cwd: string,
+    yoloMode: boolean,
+    rules: string,
+    autoMode = false,
+  ): Promise<string> {
+    if (yoloMode && autoMode) throw new Error("yoloMode and autoMode are mutually exclusive.");
     const result = await this.request("session/new", {
       cwd,
       mcpServers: [],
-      _meta: { yoloMode, rules },
+      _meta: { yoloMode, autoMode, rules },
     }) as { sessionId?: string };
     if (!result?.sessionId) {
       throw new Error("Grok returned no session id.");
@@ -102,12 +108,18 @@ export class AcpClient extends EventEmitter {
     return result.sessionId;
   }
 
-  async sessionResume(sessionId: string, cwd: string, yoloMode: boolean): Promise<void> {
+  async sessionResume(
+    sessionId: string,
+    cwd: string,
+    yoloMode: boolean,
+    autoMode = false,
+  ): Promise<void> {
+    if (yoloMode && autoMode) throw new Error("yoloMode and autoMode are mutually exclusive.");
     await this.request("session/resume", {
       sessionId,
       cwd,
       mcpServers: [],
-      _meta: { yoloMode },
+      _meta: { yoloMode, autoMode },
     });
   }
 

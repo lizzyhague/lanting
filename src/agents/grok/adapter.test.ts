@@ -6,9 +6,10 @@ import test from "node:test";
 
 import type { AgentEvent, ApprovalAsk, SessionOptions } from "../types.ts";
 import type { UsagePart, UsageRequest } from "../../features/index.ts";
-import { GrokAdapter, sessionContextPercent, toolActivity, usageParts } from "./adapter.ts";
+import { LocalizedError } from "../../i18n/text.ts";
+import { GrokAdapter, modelOptions, sessionContextPercent, toolActivity, usageParts } from "./adapter.ts";
 
-/** Fake `grok`: handles `agent --no-leader stdio`, `usage --json`, and `sessions delete <id>`. */
+/** Fake `grok`: handles `[--permission-mode <m>] agent --no-leader stdio`, `usage --json`, and `sessions delete <id>`. */
 const FAKE_GROK = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -22,22 +23,47 @@ if (args[0] === "sessions" && args[1] === "delete") {
   console.log("Deleted session " + args[2]);
   process.exit(0);
 }
+appendFileSync("spawn-args", JSON.stringify(args) + "\\n");
 const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 let rules = null;
 let promptId = null;
-const state = { yolo: null, model: null, effort: null, compacted: 0 };
+const state = { args, yolo: null, auto: null, model: null, effort: null, mode: null, modes: [], compacted: 0 };
 const update = (u) => send({ method: "session/update", params: { sessionId: "grok-1", update: u } });
 createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   const p = m.params ?? {};
   if (m.method === "initialize") send({ id: m.id, result: { _meta: { modelState: { availableModels: [
-    { modelId: "grok-fast", name: "Grok Fast", _meta: { reasoningEfforts: [{ id: "low" }, { id: "high", default: true }] } },
-    { modelId: "grok-plain" },
+    { modelId: "default", name: "Auto" },
+    { modelId: "grok-4.7", name: "Grok 4.7", _meta: { reasoningEfforts: [{ id: "low" }, { id: "high", default: true }] } },
+    { modelId: "grok-4.6", name: "Grok 4.6" },
+    { modelId: "claude-opus-5-6", name: "Claude Opus 5.6" },
+    { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    { modelId: "claude-opus-5", name: "Claude Opus 5" },
+    { modelId: "claude-fable-5-2", name: "Claude Fable 5.2" },
+    { modelId: "claude-fable-5", name: "Claude Fable 5" },
+    { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { modelId: "grok-4.5", name: "Grok 4.5" },
   ] } } } });
   else if (m.method === "session/new") {
-    rules = p._meta.rules; state.yolo = p._meta.yoloMode; send({ id: m.id, result: { sessionId: "grok-1" } });
+    rules = p._meta.rules;
+    state.yolo = p._meta.yoloMode;
+    state.auto = p._meta.autoMode;
+    send({ id: m.id, result: { sessionId: "grok-1" } });
   }
-  else if (m.method === "session/resume") { state.yolo = p._meta.yoloMode; send({ id: m.id, result: {} }); }
+  else if (m.method === "session/resume") {
+    state.yolo = p._meta.yoloMode;
+    state.auto = p._meta.autoMode;
+    send({ id: m.id, result: {} });
+  }
+  else if (m.method === "session/set_mode") {
+    if (!["default", "plan", "ask"].includes(p.modeId)) {
+      send({ id: m.id, error: { code: -32602, message: "unknown mode id: " + p.modeId } });
+      return;
+    }
+    state.mode = p.modeId;
+    state.modes.push(p.modeId);
+    send({ id: m.id, result: {} });
+  }
   else if (m.method === "session/set_model") {
     state.model = p.modelId; state.effort = p._meta?.reasoningEffort ?? null; send({ id: m.id, result: {} });
   }
@@ -141,27 +167,63 @@ test("interrupting a Grok turn ends it as interrupted and close stops the proces
   assert.equal(session.alive, false);
 });
 
-test("the Grok catalog lists models from initialize and the two permission modes", async (t) => {
+test("the Grok catalog lists grouped models, five permission levels and three session modes", async (t) => {
   const { adapter, options } = await setup(t);
   const catalog = {
     models: await adapter.features.models!(options.cwd),
     permissions: await adapter.features.permissions!(options.cwd),
+    modes: await adapter.features.modes!(options.cwd),
   };
-  assert.deepEqual(catalog.models.map((model) => [model.id, model.label, model.efforts]), [
-    ["grok-fast", "Grok Fast", ["low", "high"]],
-    ["grok-plain", "grok-plain", []],
+  assert.deepEqual(catalog.models.map((model) => [model.id, model.label, model.efforts, model.group]), [
+    ["default", "Auto", [], "common"],
+    ["grok-4.7", "Grok 4.7", ["low", "high"], "common"],
+    ["grok-4.6", "Grok 4.6", [], "common"],
+    ["claude-opus-5-6", "Claude Opus 5.6", [], "common"],
+    ["claude-opus-5-5", "Claude Opus 5.5", [], "more"],
+    ["claude-opus-5", "Claude Opus 5", [], "more"],
+    ["claude-fable-5-2", "Claude Fable 5.2", [], "common"],
+    ["claude-fable-5", "Claude Fable 5", [], "more"],
+    ["gemini-4-neon", "Gemini 4 Neon", [], "more"],
+    ["grok-4.5", "Grok 4.5", [], "common"],
   ]);
-  assert.deepEqual(catalog.permissions.map((item) => item.id), ["ask", "always-approve"]);
+  assert.deepEqual(
+    catalog.permissions.map((item) => [item.id, Boolean(item.disabled), Boolean(item.danger)]),
+    [
+      ["ask", false, false],
+      ["acceptEdits", false, false],
+      ["auto", false, false],
+      ["dontAsk", true, false],
+      ["always-approve", false, true],
+    ],
+  );
+  assert.deepEqual(catalog.modes.map((item) => [item.id, item.label]), [
+    ["default", "Agent"],
+    ["plan", "Plan"],
+    ["ask", "Ask"],
+  ]);
+  // Catalog loading never passes --permission-mode.
+  assert.deepEqual(
+    (await readFile(path.join(options.cwd, "spawn-args"), "utf8")).trim().split("\n").map((line) => JSON.parse(line)),
+    [["agent", "--no-leader", "stdio"]],
+  );
 });
 
 test("Grok settings are applied when the session opens, and always-approve answers permissions itself", async (t) => {
   const { adapter, options, asks } = await setup(t);
-  const settings = { model: "grok-fast", effort: "low", permission: "always-approve" };
+  const settings = { model: "grok-4.7", effort: "low", permission: "always-approve", mode: "plan" };
   const session = await adapter.resumeSession("grok-1", { ...options, settings });
   t.after(() => session.close());
   const state = await collect(session.send("state"));
-  assert.deepEqual(JSON.parse((state.at(-1) as { text: string }).text),
-    { yolo: true, model: "grok-fast", effort: "low", compacted: 0 });
+  assert.deepEqual(JSON.parse((state.at(-1) as { text: string }).text), {
+    args: ["agent", "--no-leader", "stdio"],
+    yolo: true,
+    auto: false,
+    model: "grok-4.7",
+    effort: "low",
+    mode: "plan",
+    modes: ["plan"],
+    compacted: 0,
+  });
 
   const events = await collect(session.send("hello"));
   assert.deepEqual(asks, []);
@@ -170,6 +232,190 @@ test("Grok settings are applied when the session opens, and always-approve answe
   await adapter.features.compact!(session);
   const after = await collect(session.send("state"));
   assert.equal(JSON.parse((after.at(-1) as { text: string }).text).compacted, 1);
+});
+
+test("Grok maps all permission levels, stacks session modes, resets resumed mode to default, and rejects disabled/unknown values", async (t) => {
+  const { adapter, options, asks } = await setup(t);
+
+  const openAndReadState = async (
+    kind: "start" | "resume",
+    settings: SessionOptions["settings"],
+  ) => {
+    const session = kind === "start"
+      ? await adapter.startSession({ ...options, settings })
+      : await adapter.resumeSession("grok-1", { ...options, settings });
+    try {
+      const stateEvents = await collect(session.send("state"));
+      return JSON.parse((stateEvents.at(-1) as { text: string }).text) as {
+        args: string[];
+        yolo: boolean;
+        auto: boolean;
+        mode: string;
+        modes: string[];
+      };
+    } finally {
+      await session.close();
+    }
+  };
+
+  // ask (and null): plain args, yoloMode=false, autoMode=false, mode defaults to "default".
+  const askState = await openAndReadState("start", { model: null, effort: null, permission: "ask" });
+  assert.deepEqual(askState.args, ["agent", "--no-leader", "stdio"]);
+  assert.equal(askState.yolo, false);
+  assert.equal(askState.auto, false);
+  assert.equal(askState.mode, "default");
+
+  // acceptEdits + default: passes --permission-mode acceptEdits before agent --no-leader stdio; approvals still prompt.
+  const acceptEditsSession = await adapter.startSession({
+    ...options,
+    settings: { model: null, effort: null, permission: "acceptEdits", mode: "default" },
+  });
+  try {
+    const st = JSON.parse(((await collect(acceptEditsSession.send("state"))).at(-1) as { text: string }).text);
+    assert.deepEqual(st.args, ["--permission-mode", "acceptEdits", "agent", "--no-leader", "stdio"]);
+    assert.equal(st.yolo, false);
+    assert.equal(st.auto, false);
+    assert.equal(st.mode, "default");
+    await collect(acceptEditsSession.send("hello"));
+    assert.equal(asks.length, 1);
+  } finally {
+    await acceptEditsSession.close();
+  }
+
+  // auto + plan: _meta.autoMode=true, yoloMode=false, plain args, mode="plan"; approvals still prompt.
+  asks.length = 0;
+  const autoPlanSession = await adapter.startSession({
+    ...options,
+    settings: { model: null, effort: null, permission: "auto", mode: "plan" },
+  });
+  try {
+    const st = JSON.parse(((await collect(autoPlanSession.send("state"))).at(-1) as { text: string }).text);
+    assert.deepEqual(st.args, ["agent", "--no-leader", "stdio"]);
+    assert.equal(st.yolo, false);
+    assert.equal(st.auto, true);
+    assert.equal(st.mode, "plan");
+    await collect(autoPlanSession.send("hello"));
+    assert.equal(asks.length, 1);
+  } finally {
+    await autoPlanSession.close();
+  }
+
+  // Resuming an existing session in ask mode, then switching back to default (mode: null) explicitly sends set_mode("default").
+  const resumedAsk = await openAndReadState("resume", { model: null, effort: null, permission: "auto", mode: "ask" });
+  assert.equal(resumedAsk.auto, true);
+  assert.equal(resumedAsk.yolo, false);
+  assert.equal(resumedAsk.mode, "ask");
+
+  const resumedBackToDefault = await openAndReadState("resume", { model: null, effort: null, permission: null, mode: null });
+  assert.deepEqual(resumedBackToDefault.args, ["agent", "--no-leader", "stdio"]);
+  assert.equal(resumedBackToDefault.auto, false);
+  assert.equal(resumedBackToDefault.yolo, false);
+  assert.equal(resumedBackToDefault.mode, "default");
+  assert.deepEqual(resumedBackToDefault.modes, ["default"]);
+
+  // Reject disabled dontAsk, unknown permissions and unknown modes without spawning Grok.
+  const spawnCountBefore = (await readFile(path.join(options.cwd, "spawn-args"), "utf8")).trim().split("\n").length;
+  for (const badPermission of ["dontAsk", "unknown-perm", ""]) {
+    await assert.rejects(
+      adapter.startSession({ ...options, settings: { model: null, effort: null, permission: badPermission } }),
+      (error: unknown) => error instanceof LocalizedError && error.text.key === "error.grokPermissionUnavailable",
+    );
+    await assert.rejects(
+      adapter.resumeSession("grok-1", { ...options, settings: { model: null, effort: null, permission: badPermission } }),
+      (error: unknown) => error instanceof LocalizedError && error.text.key === "error.grokPermissionUnavailable",
+    );
+  }
+  for (const badMode of ["auto", "acceptEdits", "unknown-mode", ""]) {
+    await assert.rejects(
+      adapter.startSession({ ...options, settings: { model: null, effort: null, permission: "ask", mode: badMode } }),
+      (error: unknown) => error instanceof LocalizedError && error.text.key === "error.grokModeUnavailable",
+    );
+  }
+  const spawnCountAfter = (await readFile(path.join(options.cwd, "spawn-args"), "utf8")).trim().split("\n").length;
+  assert.equal(spawnCountAfter, spawnCountBefore);
+});
+
+test("modelOptions preserves all 60 models in order, selects common models dynamically, and falls back on unparseable versions", () => {
+  const mk = (modelId: string) => ({ modelId, name: modelId });
+  const sixtyIds = [
+    "default",
+    "grok-4.7",
+    "grok-4.6",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-5-6",
+    "claude-opus-4-8",
+    "claude-fable-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    ...Array.from({ length: 13 }, (_, index) => `third-party-a-${index + 1}`),
+    "grok-4.5",
+    ...Array.from({ length: 36 }, (_, index) => `third-party-b-${index + 1}`),
+  ];
+  assert.equal(sixtyIds.length, 60);
+  const current = modelOptions({ _meta: { modelState: { availableModels: sixtyIds.map(mk) } } });
+  assert.deepEqual(current.map((item) => item.id), sixtyIds);
+  assert.deepEqual(
+    current.filter((item) => item.group === "common").map((item) => item.id),
+    ["default", "grok-4.7", "grok-4.6", "claude-opus-5-6", "claude-fable-5-2", "grok-4.5"],
+  );
+  assert.equal(current.filter((item) => item.group === "more").length, 54);
+
+  // Future model versions (including multi-digit minor versions and dated variants) update common selection dynamically.
+  const futureIds = [
+    ...sixtyIds,
+    "grok-4.8",
+    "claude-opus-5-7-20270501",
+    "claude-opus-5-7",
+    "claude-opus-5-10",
+    "claude-fable-5-3",
+  ];
+  const future = modelOptions({ _meta: { modelState: { availableModels: futureIds.map(mk) } } });
+  assert.deepEqual(future.map((item) => item.id), futureIds);
+  assert.deepEqual(
+    future.filter((item) => item.group === "common").map((item) => item.id),
+    ["default", "grok-4.7", "grok-4.6", "grok-4.5", "grok-4.8", "claude-opus-5-10", "claude-fable-5-3"],
+  );
+
+  // Equal numeric versions prefer the bare canonical id over a dated/suffixed variant.
+  const canonical = modelOptions({
+    _meta: {
+      modelState: {
+        availableModels: ["claude-opus-5-7-20270501", "claude-opus-5-7"].map(mk),
+      },
+    },
+  });
+  assert.deepEqual(canonical.map((item) => [item.id, item.group]), [
+    ["claude-opus-5-7-20270501", "more"],
+    ["claude-opus-5-7", "common"],
+  ]);
+
+  // When no version can be parsed in a family, fall back to the first returned entry in that family.
+  const fallback = modelOptions({
+    _meta: {
+      modelState: {
+        availableModels: [
+          "default",
+          "claude-opus-preview",
+          "claude-opus-beta",
+          "claude-fable-next",
+          "claude-fable-alpha",
+          "other-model",
+        ].map(mk),
+      },
+    },
+  });
+  assert.deepEqual(
+    fallback.map((item) => [item.id, item.group]),
+    [
+      ["default", "common"],
+      ["claude-opus-preview", "common"],
+      ["claude-opus-beta", "more"],
+      ["claude-fable-next", "common"],
+      ["claude-fable-alpha", "more"],
+      ["other-model", "more"],
+    ],
+  );
 });
 
 test("deleting a Grok session calls native delete, removes legacy directories, and tolerates missing cwds", async (t) => {
