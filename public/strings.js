@@ -435,10 +435,15 @@ window.lantingStrings = {
     zh: "{agent} 使用的 CLI 不支持选择权限。",
     en: "The CLI used by {agent} doesn't support choosing a permission.",
   },
+  "error.modeUnsupported": {
+    zh: "{agent} 使用的 CLI 不支持选择会话模式。",
+    en: "The CLI used by {agent} doesn't support choosing a mode.",
+  },
   "error.unknownModel": { zh: "{agent} 没有这个模型：{model}", en: "{agent} has no model {model}." },
   "error.effortNeedsModel": { zh: "要先选模型，才能选思考强度。", en: "Choose a model before choosing a reasoning effort." },
   "error.unsupportedEffort": { zh: "{model} 不支持思考强度 {effort}。", en: "{model} doesn't support reasoning effort {effort}." },
   "error.unknownPermission": { zh: "{agent} 没有这个权限选项：{permission}", en: "{agent} has no permission option {permission}." },
+  "error.unknownMode": { zh: "{agent} 没有这个会话模式：{mode}", en: "{agent} has no mode option {mode}." },
   "error.approvalSettled": { zh: "这条审批已经处理过或已失效。", en: "This approval was already handled or has expired." },
 
   "delivery.until": { zh: "可下载至 {date}", en: "Available until {date}" },

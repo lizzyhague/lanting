@@ -95,7 +95,7 @@ export class GroupStore {
         color: member.color,
         nativeSessionId: null,
         cursor: 0,
-        settings: { ...member.settings },
+        settings: parseSettings(member.settings)!,
         ...(member.useProxy === undefined ? {} : { useProxy: member.useProxy }),
       };
     }
@@ -370,7 +370,10 @@ function parseSettings(value: unknown): AgentSettings | null {
   const effort = field("effort");
   const permission = field("permission");
   if (model === undefined || effort === undefined || permission === undefined) return null;
-  return { model, effort, permission };
+  if (value.mode === undefined) return { model, effort, permission };
+  const mode = field("mode");
+  if (mode === undefined) return null;
+  return { model, effort, permission, mode };
 }
 
 function parseSpeaker(value: unknown): Speaker | null {

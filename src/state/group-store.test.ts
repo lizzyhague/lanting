@@ -357,3 +357,61 @@ test("invalid persisted delivery data fails to open without overwriting the reco
     assert.equal(await readFile(file, "utf8"), bytes);
   }
 });
+
+test("optional member session modes preserve legacy records, persist valid values and reject bad types", async (t) => {
+  const directory = await scratch(t);
+  const store = await GroupStore.open(directory);
+  const group = await store.create(NEW_GROUP);
+  const groupFile = path.join(directory, "groups", group.id, "group.json");
+  const legacyBytes = await readFile(groupFile, "utf8");
+  assert.equal(legacyBytes.includes('"mode"'), false);
+
+  const reopenedLegacy = await GroupStore.open(directory);
+  assert.deepEqual(reopenedLegacy.get(group.id)?.agents.claude?.settings, DEFAULTS);
+  assert.equal("mode" in reopenedLegacy.get(group.id)!.agents.claude!.settings, false);
+  assert.equal(await readFile(groupFile, "utf8"), legacyBytes);
+
+  for (const mode of ["plan", null] as const) {
+    await store.update(group.id, (next) => {
+      next.agents.claude!.settings = { model: null, effort: null, permission: "ask", mode };
+    });
+    assert.deepEqual((await GroupStore.open(directory)).get(group.id)?.agents.claude?.settings, {
+      model: null,
+      effort: null,
+      permission: "ask",
+      mode,
+    });
+  }
+
+  const createdWithMode = await store.create({
+    ...NEW_GROUP,
+    members: [
+      { tag: "grok", kind: "grok", color: "orange", settings: { model: null, effort: null, permission: null, mode: "plan" } },
+    ],
+  });
+  assert.deepEqual(createdWithMode.agents.grok?.settings, { model: null, effort: null, permission: null, mode: "plan" });
+  assert.deepEqual((await GroupStore.open(directory)).get(createdWithMode.id)?.agents.grok?.settings, {
+    model: null,
+    effort: null,
+    permission: null,
+    mode: "plan",
+  });
+
+  for (const badMode of [42, true, {}, []]) {
+    await assert.rejects(store.create({
+      ...NEW_GROUP,
+      members: [{
+        tag: "grok",
+        kind: "grok",
+        color: "orange",
+        settings: { model: null, effort: null, permission: null, mode: badMode as unknown as string },
+      }],
+    }), /Invalid settings/u);
+    const saved = JSON.parse(await readFile(groupFile, "utf8"));
+    saved.group.agents.claude.settings.mode = badMode;
+    const corrupt = JSON.stringify(saved);
+    await writeFile(groupFile, corrupt);
+    await assert.rejects(GroupStore.open(directory), /invalid agents\.claude\.settings/u);
+    assert.equal(await readFile(groupFile, "utf8"), corrupt);
+  }
+});

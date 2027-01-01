@@ -300,7 +300,7 @@ export class GroupService {
       if (current.kind !== kind) {
         throw new GroupError("agent_changed", localText("error.agentChanged", { name: current.name }));
       }
-      current.defaults = { ...settings };
+      current.defaults = copyAgentSettings(settings);
     });
     return this.#emitSettings();
   }
@@ -407,7 +407,7 @@ export class GroupService {
       tag: agent.name,
       kind: agent.kind!,
       color: agent.color!,
-      settings: { ...agent.defaults },
+      settings: copyAgentSettings(agent.defaults),
       useProxy: proxyAvailable() && (agent.useProxy ?? true),
     }));
     const tags = members.map((member) => member.tag);
@@ -511,7 +511,7 @@ export class GroupService {
     this.#checkSettings(agent, adapter, await this.#catalogOf(adapter, group.cwd, group.agents[agent]!.useProxy), settings);
     const updated = await this.#store.update(groupId, (next) => {
       const state = next.agents[agent];
-      if (state) state.settings = { ...settings };
+      if (state) state.settings = copyAgentSettings(settings);
       next.updatedAt = Date.now();
     });
     const summary = this.#summary(updated);
@@ -834,6 +834,7 @@ export class GroupService {
     return {
       models: adapter.features.models ? await adapter.features.models(cwd, useProxy) : [],
       permissions: adapter.features.permissions ? await adapter.features.permissions(cwd, useProxy) : [],
+      modes: adapter.features.modes ? await adapter.features.modes(cwd, useProxy) : [],
     };
   }
 
@@ -1006,6 +1007,10 @@ export class GroupService {
     if (!adapter.features.permissions && settings.permission !== null) {
       throw new GroupError("invalid_settings", localText("error.permissionUnsupported", { agent }), details);
     }
+    const mode = settings.mode ?? null;
+    if (!adapter.features.modes && mode !== null) {
+      throw new GroupError("invalid_settings", localText("error.modeUnsupported", { agent }), details);
+    }
     const model = settings.model === null ? null : catalog.models.find((item) => item.id === settings.model);
     if (model === undefined) {
       throw new GroupError("invalid_settings", localText("error.unknownModel", { agent, model: settings.model ?? "" }), details);
@@ -1018,6 +1023,9 @@ export class GroupService {
     }
     if (settings.permission !== null && !catalog.permissions.some((item) => item.id === settings.permission && !item.disabled)) {
       throw new GroupError("invalid_settings", localText("error.unknownPermission", { agent, permission: settings.permission }), details);
+    }
+    if (mode !== null && !(catalog.modes ?? []).some((item) => item.id === mode && !item.disabled)) {
+      throw new GroupError("invalid_settings", localText("error.unknownMode", { agent, mode }), details);
     }
   }
 
@@ -1126,6 +1134,15 @@ export class GroupService {
 
 function usageKey(groupId: string, agent: string): string {
   return `${groupId}\0${agent}`;
+}
+
+function copyAgentSettings(settings: AgentSettings): AgentSettings {
+  return {
+    model: settings.model,
+    effort: settings.effort,
+    permission: settings.permission,
+    ...(settings.mode === undefined ? {} : { mode: settings.mode }),
+  };
 }
 
 function titleFromText(text: string): string {

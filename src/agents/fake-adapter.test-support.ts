@@ -36,6 +36,10 @@ export class FakeAdapter implements AgentAdapter {
       { id: "ask", label: "Ask", description: "" },
       { id: "yolo", label: "Yolo", description: "", danger: true },
     ],
+    modes: [
+      { id: "default", label: "Agent", description: "" },
+      { id: "plan", label: "Plan", description: "" },
+    ],
   };
   /** Session id of each compaction; compaction fails when compactError isn't null. */
   readonly compacted: string[] = [];
@@ -56,6 +60,7 @@ export class FakeAdapter implements AgentAdapter {
       compact: (session) => asOwnSession(session).compact(),
       deleteSession: (nativeId) => this.#deleteSession(nativeId),
       models: async (cwd) => (await this.#catalog(cwd)).models,
+      modes: async (cwd) => (await this.#catalog(cwd)).modes ?? [],
       permissions: async (cwd) => (await this.#catalog(cwd)).permissions,
       usage: (request) => {
         this.usageRequests.push(request);

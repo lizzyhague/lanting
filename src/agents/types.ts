@@ -10,7 +10,7 @@ import { englishText, localText, type LocalText } from "../i18n/text.ts";
  */
 
 /**
- * An AI's model, reasoning effort and permission in a given group. null means unspecified, following the CLI's own default.
+ * An AI's model, reasoning effort, permission and session mode in a given group. null (or an omitted mode) means unspecified, following the CLI's own default.
  * Values are ids each adapter provides in AgentCatalog; the group core doesn't interpret them.
  */
 export type AgentSettings = {
@@ -18,6 +18,8 @@ export type AgentSettings = {
   /** Only meaningful when a model is specified; must be one of the levels that model supports. */
   effort: string | null;
   permission: string | null;
+  /** Optional session mode id; omitted or null follows the CLI's default mode. */
+  mode?: string | null;
 };
 
 export const DEFAULT_AGENT_SETTINGS: Readonly<AgentSettings> = Object.freeze({
@@ -25,6 +27,8 @@ export const DEFAULT_AGENT_SETTINGS: Readonly<AgentSettings> = Object.freeze({
   effort: null,
   permission: null,
 });
+
+export type ModelOptionGroup = "common" | "more";
 
 export type ModelOption = {
   id: string;
@@ -34,6 +38,8 @@ export type ModelOption = {
   efforts: string[];
   /** The CLI's default effort for this model, shown after the description. */
   defaultEffort?: string;
+  /** Optional grouping marker for the model dropdown (e.g. common vs more). */
+  group?: ModelOptionGroup;
 };
 
 /** label and description are English; labelText and descriptionText, when present, are lanting's own wording. */
@@ -45,6 +51,17 @@ export type PermissionOption = {
   descriptionText?: LocalText;
   /** A more permissive level; the web page shows a warning. */
   danger?: boolean;
+  /** Visible in the catalog, but unavailable for selection. */
+  disabled?: boolean;
+};
+
+/** label and description are English; labelText and descriptionText, when present, are lanting's own wording. */
+export type ModeOption = {
+  id: string;
+  label: string;
+  description: string;
+  labelText?: LocalText;
+  descriptionText?: LocalText;
   /** Visible in the catalog, but unavailable for selection. */
   disabled?: boolean;
 };
@@ -85,10 +102,28 @@ export function localizedPermission(option: {
   };
 }
 
-/** Models and permissions selectable in the member panel, queried by each adapter from its own CLI. */
+/** A session mode whose label or description is lanting's own text, translated in the browser. */
+export function localizedMode(option: {
+  id: string;
+  label: string | LocalText;
+  description: string | LocalText;
+  disabled?: boolean;
+}): ModeOption {
+  const { label, description, ...rest } = option;
+  return {
+    ...rest,
+    label: typeof label === "string" ? label : englishText(label),
+    description: typeof description === "string" ? description : englishText(description),
+    ...(typeof label === "string" ? {} : { labelText: label }),
+    ...(typeof description === "string" ? {} : { descriptionText: description }),
+  };
+}
+
+/** Models, permissions and session modes selectable in the member panel, queried by each adapter from its own CLI. */
 export type AgentCatalog = {
   models: ModelOption[];
   permissions: PermissionOption[];
+  modes?: ModeOption[];
 };
 
 export type ApprovalAsk = {

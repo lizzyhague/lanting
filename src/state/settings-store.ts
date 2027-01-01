@@ -290,6 +290,7 @@ function exactSettings(settings: Settings): Settings {
         model: agent.defaults.model,
         effort: agent.defaults.effort,
         permission: agent.defaults.permission,
+        ...(agent.defaults.mode === undefined ? {} : { mode: agent.defaults.mode }),
       },
     })),
     initialized: settings.initialized,
@@ -310,7 +311,7 @@ function isAgentSettings(value: unknown): value is AgentSettings {
   if (!isObject(value)) return false;
   return [value.model, value.effort, value.permission].every((field) =>
     field === null || typeof field === "string"
-  );
+  ) && (value.mode === undefined || value.mode === null || typeof value.mode === "string");
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

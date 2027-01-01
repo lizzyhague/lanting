@@ -899,3 +899,44 @@ test("tool updates replace the matching activity and preserve streamed reply tex
     { kind: "tool", toolName: "Read", toolCallId: "second", detail: "" },
   ]);
 });
+
+test("changing session mode reopens the session while omitted and null modes reuse it", async (t) => {
+  const { adapters, store, runtime, groupId } = await setup(t, ["claude"]);
+  const claude = adapters.claude!;
+  await runtime.startRound(groupId, "q1", ["claude"]).done;
+  assert.equal(claude.calls.length, 1);
+
+  // Explicit mode: null matches legacy omitted mode and reuses the open session.
+  await store.update(groupId, (group) => {
+    group.agents.claude!.settings = { model: null, effort: null, permission: null, mode: null };
+  });
+  await runtime.startRound(groupId, "q2", ["claude"]).done;
+  assert.equal(claude.calls.length, 1);
+  assert.equal(claude.sessions[0]!.closed, false);
+
+  // Switching to a specific mode closes the old session and resumes with the new mode.
+  await store.update(groupId, (group) => {
+    group.agents.claude!.settings = { model: null, effort: null, permission: null, mode: "plan" };
+  });
+  await runtime.startRound(groupId, "q3", ["claude"]).done;
+  assert.equal(claude.sessions[0]!.closed, true);
+  assert.equal(claude.calls.length, 2);
+  assert.deepEqual([claude.calls[1]!.kind, claude.calls[1]!.nativeId, claude.calls[1]!.options.settings.mode], [
+    "resume",
+    "claude-session-1",
+    "plan",
+  ]);
+
+  // Clearing mode back to null closes the plan session and resumes with mode: null.
+  await store.update(groupId, (group) => {
+    group.agents.claude!.settings = { model: null, effort: null, permission: null, mode: null };
+  });
+  await runtime.startRound(groupId, "q4", ["claude"]).done;
+  assert.equal(claude.sessions[1]!.closed, true);
+  assert.equal(claude.calls.length, 3);
+  assert.deepEqual([claude.calls[2]!.kind, claude.calls[2]!.nativeId, claude.calls[2]!.options.settings.mode], [
+    "resume",
+    "claude-session-1",
+    null,
+  ]);
+});

@@ -673,7 +673,8 @@ export class GroupRuntime {
 }
 
 function sameSettings(a: AgentSettings, b: AgentSettings): boolean {
-  return a.model === b.model && a.effort === b.effort && a.permission === b.permission;
+  return a.model === b.model && a.effort === b.effort && a.permission === b.permission &&
+    (a.mode ?? null) === (b.mode ?? null);
 }
 
 function toActivity(value: Record<string, unknown>): Activity {

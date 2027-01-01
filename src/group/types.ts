@@ -18,7 +18,7 @@ export type AgentState = {
    * and will receive everything since the group was created the first time it is called on.
    */
   cursor: number;
-  /** Model, reasoning effort and permission chosen for it in this group; affects this group only. */
+  /** Model, reasoning effort, permission and session mode chosen for it in this group; affects this group only. */
   settings: AgentSettings;
   /** Undefined preserves the inherited deployment environment for legacy records. */
   useProxy?: boolean;

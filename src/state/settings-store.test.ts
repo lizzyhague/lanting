@@ -390,3 +390,65 @@ test("existing platform names remain readable and editable without being renamed
     }), legacy === "agent" ? "name" : "username", legacy === "agent" ? "a" : undefined);
   }
 });
+
+test("optional default session modes preserve legacy records, persist valid values and reject bad types", async (t) => {
+  const directory = await scratch(t);
+  const file = path.join(directory, "settings.json");
+  const legacy = JSON.stringify({
+    version: 2,
+    settings: {
+      username: "host",
+      agents: [agent("a", "alice", "grok", "orange")],
+      initialized: true,
+      createMembers: null,
+      collaboration: "",
+      exportPolicy: { default: "deny", directories: {} },
+    },
+  });
+  await writeFile(file, legacy);
+
+  const store = await SettingsStore.open(directory, ["grok"]);
+  assert.deepEqual(store.get().agents[0]!.defaults, DEFAULTS);
+  assert.equal("mode" in store.get().agents[0]!.defaults, false);
+  assert.equal(await readFile(file, "utf8"), legacy);
+
+  // Updating another field keeps legacy defaults without adding a mode property.
+  await store.update((next) => {
+    next.collaboration = "rules";
+  });
+  const afterOtherUpdate = (await SettingsStore.open(directory, ["grok"])).get().agents[0]!.defaults;
+  assert.deepEqual(afterOtherUpdate, DEFAULTS);
+  assert.equal("mode" in afterOtherUpdate, false);
+
+  for (const mode of ["plan", null] as const) {
+    await store.update((next) => {
+      next.agents[0]!.defaults = { model: null, effort: null, permission: "ask", mode };
+    });
+    assert.deepEqual((await SettingsStore.open(directory, ["grok"])).get().agents[0]!.defaults, {
+      model: null,
+      effort: null,
+      permission: "ask",
+      mode,
+    });
+  }
+
+  // Changing kind resets defaults and drops mode.
+  const reset = await store.update((next) => {
+    next.agents[0]!.kind = "claude";
+    next.agents[0]!.defaults = { model: null, effort: null, permission: null, mode: "plan" };
+  });
+  assert.deepEqual(reset.agents[0]!.defaults, DEFAULTS);
+  assert.equal("mode" in reset.agents[0]!.defaults, false);
+
+  for (const badMode of [42, true, {}, []]) {
+    await rejectsSettings(store.update((next) => {
+      (next.agents[0]!.defaults as Record<string, unknown>).mode = badMode;
+    }), "defaults", "a");
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    saved.settings.agents[0].defaults.mode = badMode;
+    const corrupt = JSON.stringify(saved);
+    await writeFile(file, corrupt);
+    await assert.rejects(SettingsStore.open(directory, ["claude"]), /Settings file is corrupt/u);
+    assert.equal(await readFile(file, "utf8"), corrupt);
+  }
+});

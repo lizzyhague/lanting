@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { FakeAdapter } from "../agents/fake-adapter.test-support.ts";
 import { AgentRegistry } from "../agents/registry.ts";
-import { DEFAULT_AGENT_SETTINGS, localizedPermission, type AgentCatalog } from "../agents/types.ts";
+import { DEFAULT_AGENT_SETTINGS, localizedMode, localizedPermission, type AgentCatalog } from "../agents/types.ts";
 import type { SharedUploadClient } from "../attachments/shared-upload-client.ts";
 import type { AttachmentBinding, AttachmentLease } from "../attachments/types.ts";
 import { GroupStore } from "../state/group-store.ts";
@@ -107,7 +107,7 @@ class FakeUploads implements Pick<SharedUploadClient, "createTicket" | "createLe
 
 test("summaries list the features of configured CLIs", async (t) => {
   const { service, groupId } = await setup(t);
-  const all = ["compact", "deleteSession", "models", "permissions", "usage"];
+  const all = ["compact", "deleteSession", "models", "modes", "permissions", "usage"];
   const group = service.groups().find((item) => item.id === groupId);
   assert.deepEqual(group?.features, { claude: all });
   assert.deepEqual(group?.unavailable, []);
@@ -125,9 +125,10 @@ test("summaries list the features of configured CLIs", async (t) => {
 });
 
 test("missing catalog features return empty lists and require null settings", async (t) => {
-  const { service, agentIds, groupId } = await setup(t, ["models", "permissions"]);
-  assert.deepEqual(await service.catalog(groupId, "claude"), { models: [], permissions: [] });
+  const { service, agentIds, groupId } = await setup(t, ["models", "permissions", "modes"]);
+  assert.deepEqual(await service.catalog(groupId, "claude"), { models: [], permissions: [], modes: [] });
   await service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: null });
+  await service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: null, mode: null });
   await assert.rejects(
     service.setAgentSettings(groupId, "claude", { model: "large", effort: null, permission: null }),
     /doesn't support choosing a model or reasoning effort/u,
@@ -140,7 +141,12 @@ test("missing catalog features return empty lists and require null settings", as
     service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: "yolo" }),
     /doesn't support choosing a permission/u,
   );
+  await assert.rejects(
+    service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: null, mode: "plan" }),
+    /doesn't support choosing a mode/u,
+  );
   await service.setDefaultSettings(agentIds.claude, { model: null, effort: null, permission: null });
+  await service.setDefaultSettings(agentIds.claude, { model: null, effort: null, permission: null, mode: null });
   await assert.rejects(
     service.setDefaultSettings(agentIds.claude, { model: "large", effort: null, permission: null }),
     /doesn't support choosing a model or reasoning effort/u,
@@ -148,6 +154,10 @@ test("missing catalog features return empty lists and require null settings", as
   await assert.rejects(
     service.setDefaultSettings(agentIds.claude, { model: null, effort: null, permission: "yolo" }),
     /doesn't support choosing a permission/u,
+  );
+  await assert.rejects(
+    service.setDefaultSettings(agentIds.claude, { model: null, effort: null, permission: null, mode: "plan" }),
+    /doesn't support choosing a mode/u,
   );
 });
 
@@ -1086,4 +1096,68 @@ test("snapshots page browser history while reply times and stored transcripts st
   }
   await service.archive([groupId]);
   assert.throws(() => service.history(groupId, { beforeSeq: 1 }), { code: "group_archived" });
+});
+
+test("session modes and model groups pass through catalogs, validate options, and reject disabled modes", async (t) => {
+  const { service, store, settings, adapter, groupId, agentIds, directory } = await setup(t);
+  adapter.catalogValue.models[0]!.group = "common";
+  adapter.catalogValue.models[1]!.group = "more";
+  const betaMode = localizedMode({
+    id: "beta",
+    label: "Beta",
+    description: localText("setting.default"),
+    disabled: false,
+  });
+  adapter.catalogValue.modes!.push(betaMode);
+
+  const groupCatalog = await service.catalog(groupId, "claude");
+  assert.deepEqual(groupCatalog.models.map((item) => [item.id, item.group]), [
+    ["small", "common"],
+    ["large", "more"],
+  ]);
+  assert.deepEqual(groupCatalog.modes?.map((item) => item.id), ["default", "plan", "beta"]);
+  const defaultsCatalog = await service.settingsCatalog(agentIds.claude);
+  assert.deepEqual(defaultsCatalog, groupCatalog);
+
+  const selected = { model: null, effort: null, permission: "ask", mode: "beta" };
+  const summary = await service.setAgentSettings(groupId, "claude", selected);
+  assert.deepEqual(summary.settings.claude, selected);
+  await service.setDefaultSettings(agentIds.claude, selected);
+  const created = await service.create({ directory: "demo", members: [agentIds.claude], title: "with mode" });
+  assert.deepEqual(store.get(created.id)?.agents.claude?.settings, selected);
+
+  await assert.rejects(
+    service.setAgentSettings(groupId, "claude", { model: null, effort: null, permission: null, mode: "unknown" }),
+    /has no mode option/u,
+  );
+  await assert.rejects(
+    service.setDefaultSettings(agentIds.claude, { model: null, effort: null, permission: null, mode: "unknown" }),
+    (error: unknown) => {
+      assert.ok(error instanceof GroupError);
+      assert.equal(error.code, "invalid_settings");
+      assert.match(error.message, /has no mode option/u);
+      assert.deepEqual(error.details, { field: "defaults", agentId: agentIds.claude });
+      return true;
+    },
+  );
+
+  betaMode.disabled = true;
+  assert.equal((await service.catalog(groupId, "claude")).modes?.find((item) => item.id === "beta")?.disabled, true);
+  assert.deepEqual(service.snapshot(groupId).group.settings.claude, selected);
+  assert.deepEqual((await GroupStore.open(path.join(directory, "data"))).get(groupId)?.agents.claude?.settings, selected);
+
+  await assert.rejects(service.setAgentSettings(groupId, "claude", selected), { code: "invalid_settings" });
+  await assert.rejects(service.setDefaultSettings(agentIds.claude, selected), (error: unknown) => {
+    assert.ok(error instanceof GroupError);
+    assert.equal(error.code, "invalid_settings");
+    assert.deepEqual(error.details, { field: "defaults", agentId: agentIds.claude });
+    return true;
+  });
+  assert.deepEqual(store.get(groupId)?.agents.claude?.settings, selected);
+  assert.deepEqual(settings.get().agents.find((agent) => agent.id === agentIds.claude)?.defaults, selected);
+
+  await service.setAgentSettings(groupId, "claude", { ...selected, mode: "plan" });
+  assert.deepEqual(store.get(groupId)?.agents.claude?.settings, { ...selected, mode: "plan" });
+  await service.setDefaultSettings(agentIds.claude, { ...selected, mode: null });
+  assert.deepEqual(settings.get().agents.find((agent) => agent.id === agentIds.claude)?.defaults, { ...selected, mode: null });
 });

@@ -167,8 +167,13 @@ export class BrowserConnection implements EventSink {
         return;
       }
       case "agent.settings": {
-        const { model, effort, permission } = request;
-        const group = await groups.setAgentSettings(request.groupId, request.agent, { model, effort, permission });
+        const { model, effort, permission, mode } = request;
+        const group = await groups.setAgentSettings(request.groupId, request.agent, {
+          model,
+          effort,
+          permission,
+          ...(mode === undefined ? {} : { mode }),
+        });
         this.#respondOk(request.requestId, { group });
         return;
       }
@@ -254,8 +259,13 @@ export class BrowserConnection implements EventSink {
         return;
       }
       case "settings.defaults": {
-        const { model, effort, permission } = request;
-        const settings = await groups.setDefaultSettings(request.agentId, { model, effort, permission });
+        const { model, effort, permission, mode } = request;
+        const settings = await groups.setDefaultSettings(request.agentId, {
+          model,
+          effort,
+          permission,
+          ...(mode === undefined ? {} : { mode }),
+        });
         this.#respondOk(request.requestId, { settings });
         return;
       }

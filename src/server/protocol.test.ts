@@ -276,3 +276,29 @@ test("parses connection.ping and validates history cursor and page limits", () =
     rejectsWith(JSON.stringify({ ...base, ...patch }), "invalid_message", "h");
   }
 });
+
+test("agent.settings and settings.defaults treat mode as optional and reject malformed values", () => {
+  const groupId = "00000000-0000-4000-8000-000000000000";
+  for (const mode of ["plan", null] as const) {
+    assert.deepEqual(
+      parseBrowserRequest(JSON.stringify({
+        type: "agent.settings", requestId: "m1", groupId, agent: "grok", model: null, effort: null, permission: "ask", mode,
+      })),
+      { type: "agent.settings", requestId: "m1", groupId, agent: "grok", model: null, effort: null, permission: "ask", mode },
+    );
+    assert.deepEqual(
+      parseBrowserRequest(JSON.stringify({
+        type: "settings.defaults", requestId: "m2", agentId: AGENT_ID, model: null, effort: null, permission: null, mode,
+      })),
+      { type: "settings.defaults", requestId: "m2", agentId: AGENT_ID, model: null, effort: null, permission: null, mode },
+    );
+  }
+  for (const badMode of ["", 123, true, "x".repeat(201)]) {
+    rejectsWith(JSON.stringify({
+      type: "agent.settings", requestId: "m3", groupId, agent: "grok", model: null, effort: null, permission: null, mode: badMode,
+    }), "invalid_field", "m3");
+    rejectsWith(JSON.stringify({
+      type: "settings.defaults", requestId: "m4", agentId: AGENT_ID, model: null, effort: null, permission: null, mode: badMode,
+    }), "invalid_field", "m4");
+  }
+});

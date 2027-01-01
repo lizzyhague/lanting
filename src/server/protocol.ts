@@ -12,7 +12,7 @@ import { AGENT_NAME_PATTERN, MAX_AGENTS, MAX_COLLABORATION_LENGTH } from "../sta
 export const MAX_BROWSER_MESSAGE_BYTES = 2_097_152;
 const MAX_MESSAGE_TEXT_LENGTH = 524_288;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-/** Model, reasoning effort and permission ids come from each CLI; only their length is limited here. */
+/** Model, reasoning effort, permission and session mode ids come from each CLI; only their length is limited here. */
 const MAX_SETTING_LENGTH = 200;
 /** Maximum number of groups one bulk operation handles. */
 const MAX_BATCH_GROUPS = 1_000;
@@ -45,6 +45,7 @@ export type BrowserRequest =
     model: string | null;
     effort: string | null;
     permission: string | null;
+    mode?: string | null;
   }
   | { type: "group.compact"; requestId: string; groupId: string; agents: string[] }
   | { type: "group.rename"; requestId: string; groupId: string; title: string }
@@ -84,6 +85,7 @@ export type BrowserRequest =
     model: string | null;
     effort: string | null;
     permission: string | null;
+    mode?: string | null;
   }
   | {
     type: "groups.archive" | "groups.unarchive" | "groups.trash" | "groups.restore" | "groups.purge";
@@ -212,6 +214,7 @@ export function parseBrowserRequest(source: string): BrowserRequest {
         model: nullableSetting(value.model, "Model", requestId),
         effort: nullableSetting(value.effort, "Effort", requestId),
         permission: nullableSetting(value.permission, "Permission", requestId),
+        ...(value.mode === undefined ? {} : { mode: nullableSetting(value.mode, "Mode", requestId) }),
       };
     case "group.compact":
       return {
@@ -331,6 +334,7 @@ export function parseBrowserRequest(source: string): BrowserRequest {
         model: nullableSetting(value.model, "Model", requestId),
         effort: nullableSetting(value.effort, "Effort", requestId),
         permission: nullableSetting(value.permission, "Permission", requestId),
+        ...(value.mode === undefined ? {} : { mode: nullableSetting(value.mode, "Mode", requestId) }),
       };
     case "groups.archive":
     case "groups.unarchive":

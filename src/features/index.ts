@@ -1,4 +1,4 @@
-import type { AgentSession, ModelOption, PermissionOption } from "../agents/types.ts";
+import type { AgentSession, ModeOption, ModelOption, PermissionOption } from "../agents/types.ts";
 
 /**
  * One segment of the usage row as data; the web page words it in its own language. resetsAt is always an ISO
@@ -37,6 +37,8 @@ export type AgentFeatures = {
   deleteSession?: (nativeId: string, cwd: string, useProxy?: boolean) => Promise<void>;
   /** Selectable models, each with its selectable reasoning efforts. */
   models?: (cwd: string, useProxy?: boolean) => Promise<ModelOption[]>;
+  /** Selectable session modes. */
+  modes?: (cwd: string, useProxy?: boolean) => Promise<ModeOption[]>;
   /** Selectable permission levels. */
   permissions?: (cwd: string, useProxy?: boolean) => Promise<PermissionOption[]>;
   /** Context and quota segments, in display order. Returning null means no new data this time, and lanting keeps the previous result. */
@@ -49,6 +51,7 @@ const AGENT_FEATURE_IDS: readonly AgentFeatureId[] = [
   "compact",
   "deleteSession",
   "models",
+  "modes",
   "permissions",
   "usage",
 ];

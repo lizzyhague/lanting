@@ -421,7 +421,7 @@ test("a browser can create a group, run a round, and answer an approval over the
       kind: "claude",
       displayName: "Claude Code",
       configured: true,
-      features: ["compact", "deleteSession", "models", "permissions", "usage"],
+      features: ["compact", "deleteSession", "models", "modes", "permissions", "usage"],
     },
     { kind: "codex", displayName: "Codex CLI", configured: false, features: [] },
     { kind: "grok", displayName: "Grok Build", configured: false, features: [] },
@@ -477,7 +477,7 @@ test("a browser can create a group, run a round, and answer an approval over the
   };
   assert.equal(group.title, "");
   assert.equal(group.directory, "demo");
-  assert.deepEqual(group.features.claude, ["compact", "deleteSession", "models", "permissions", "usage"]);
+  assert.deepEqual(group.features.claude, ["compact", "deleteSession", "models", "modes", "permissions", "usage"]);
   assert.deepEqual(group.unavailable, []);
   await event("group.created");
 
@@ -853,4 +853,50 @@ test("group.subscribe returns a recent page and group.history returns the preced
   const page = JSON.parse(String((await older)[0])).data;
   assert.deepEqual(page.entries.map((item: { seq: number }) => item.seq), [1, 2, 3, 4, 5]);
   assert.equal(page.hasMore, false);
+});
+
+test("websocket forwards optional session mode in catalogs, group settings and defaults", async (t) => {
+  const { base, port, settings, store } = await startServer(t);
+  const claudeId = settings.get().agents[0]!.id;
+  const cookie = cookieFrom(await login(base));
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie } });
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  const inbox: { type: string; requestId?: string; ok?: boolean; data?: Record<string, unknown> }[] = [];
+  socket.on("message", (data) => inbox.push(JSON.parse(String(data))));
+  let seq = 0;
+  const call = async (type: string, fields: Record<string, unknown>) => {
+    const requestId = `m${++seq}`;
+    socket.send(JSON.stringify({ ...fields, type, requestId }));
+    for (;;) {
+      const found = inbox.find((message) => message.requestId === requestId);
+      if (found) {
+        assert.equal(found.ok, true, JSON.stringify(found));
+        return found.data!;
+      }
+      await once(socket, "message");
+    }
+  };
+
+  const defaultsCatalog = await call("settings.catalog", { agentId: claudeId }) as { modes: { id: string }[] };
+  assert.deepEqual(defaultsCatalog.modes.map((item) => item.id), ["default", "plan"]);
+
+  await call("settings.defaults", { agentId: claudeId, model: null, effort: null, permission: "ask", mode: "plan" });
+  assert.deepEqual(settings.get().agents[0]!.defaults, { model: null, effort: null, permission: "ask", mode: "plan" });
+
+  const { group } = await call("group.create", { directory: "demo", members: [claudeId], title: "modes" }) as {
+    group: { id: string; settings: Record<string, { mode?: string | null }> };
+  };
+  assert.equal(group.settings.claude?.mode, "plan");
+
+  const groupCatalog = await call("agent.catalog", { groupId: group.id, agent: "claude" }) as { modes: { id: string }[] };
+  assert.deepEqual(groupCatalog.modes.map((item) => item.id), ["default", "plan"]);
+
+  // Legacy-style request omitting mode clears it without adding a mode property.
+  await call("agent.settings", { groupId: group.id, agent: "claude", model: null, effort: null, permission: "ask" });
+  assert.deepEqual(store.get(group.id)?.agents.claude?.settings, { model: null, effort: null, permission: "ask" });
+  assert.equal("mode" in store.get(group.id)!.agents.claude!.settings, false);
+
+  await call("agent.settings", { groupId: group.id, agent: "claude", model: null, effort: null, permission: "ask", mode: "plan" });
+  assert.deepEqual(store.get(group.id)?.agents.claude?.settings, { model: null, effort: null, permission: "ask", mode: "plan" });
 });
