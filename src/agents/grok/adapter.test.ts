@@ -6,12 +6,22 @@ import test from "node:test";
 
 import type { AgentEvent, ApprovalAsk, SessionOptions } from "../types.ts";
 import type { UsagePart, UsageRequest } from "../../features/index.ts";
-import { GrokAdapter, sessionContextPercent, storedContextPercent, toolActivity, usageParts } from "./adapter.ts";
+import { GrokAdapter, sessionContextPercent, toolActivity, usageParts } from "./adapter.ts";
 
-/** Fake `grok agent stdio`: in one round it says an interim line, calls a tool needing approval, then gives the final answer. */
+/** Fake `grok`: handles `agent --no-leader stdio`, `usage --json`, and `sessions delete <id>`. */
 const FAKE_GROK = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args[0] === "usage" && args[1] === "--json") {
+  console.log(JSON.stringify({ status: "unavailable" }));
+  process.exit(0);
+}
+if (args[0] === "sessions" && args[1] === "delete") {
+  appendFileSync("deleted", args[2] + "\\n");
+  console.log("Deleted session " + args[2]);
+  process.exit(0);
+}
 const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
 let rules = null;
 let promptId = null;
@@ -42,13 +52,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id: m.id, result: { result: { sessionId: p.sessionId, context: {
       used: state.compacted ? 500 : 12345, total: 1000000, usagePct: state.compacted ? 0 : 1,
     } } } });
-  }
-  else if (m.method === "_x.ai/billing") send({ id: m.id, result: {} });
-  else if (m.method === "_x.ai/session/state") {
-    appendFileSync("state-reads", "x");
-    let stored = {};
-    try { stored = JSON.parse(readFileSync("stored-context.json", "utf8")); } catch {}
-    setTimeout(() => send({ id: m.id, result: stored }), 150);
   }
   else if (m.method === "session/close") send({ id: m.id, result: {} });
   else if (m.method === "session/prompt") {
@@ -169,21 +172,44 @@ test("Grok settings are applied when the session opens, and always-approve answe
   assert.equal(JSON.parse((after.at(-1) as { text: string }).text).compacted, 1);
 });
 
-test("deleting a Grok session removes its directory under any session group", async (t) => {
-  const grokHome = await mkdtemp(path.join(tmpdir(), "lanting-grok-home-"));
-  t.after(() => rm(grokHome, { recursive: true, force: true }));
+test("deleting a Grok session calls native delete, removes legacy directories, and tolerates missing cwds", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "lanting-grok-delete-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const grokHome = path.join(root, "grok-home");
   const sessionDir = path.join(grokHome, "sessions", "some-group", "grok-1");
   const otherDir = path.join(grokHome, "sessions", "some-group", "grok-2");
   await mkdir(sessionDir, { recursive: true });
   await mkdir(otherDir, { recursive: true });
   await writeFile(path.join(sessionDir, "updates.jsonl"), "{}\n");
-  const adapter = new GrokAdapter({ executable: "/nonexistent/grok", grokHome });
 
-  await adapter.features.deleteSession!("grok-1", grokHome);
+  const logFile = path.join(root, "calls.log");
+  const failFlag = path.join(root, "fail");
+  const executable = path.join(root, "grok");
+  await writeFile(executable, `#!/usr/bin/env node
+import { appendFileSync, existsSync } from "node:fs";
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (existsSync(${JSON.stringify(failFlag)})) { console.error("delete boom"); process.exit(1); }
+const id = process.argv[4];
+console.log(id === "grok-missing" ? "Session '" + id + "' not found." : "Deleted session " + id);
+`);
+  await chmod(executable, 0o700);
+  const adapter = new GrokAdapter({ executable, grokHome });
+
+  await adapter.features.deleteSession!("grok-1", root);
   await assert.rejects(stat(sessionDir), { code: "ENOENT" });
   assert.ok((await stat(otherDir)).isDirectory());
-  await adapter.features.deleteSession!("grok-1", grokHome);
-  await assert.rejects(adapter.features.deleteSession!("../grok-2", grokHome), /Malformed/u);
+  // Already-missing sessions and deleted group cwds still succeed.
+  await adapter.features.deleteSession!("grok-missing", path.join(root, "removed-cwd"));
+  // Malformed ids are rejected before spawning the CLI.
+  await assert.rejects(adapter.features.deleteSession!("../grok-2", root), /Malformed/u);
+  assert.ok((await stat(otherDir)).isDirectory());
+  assert.deepEqual(
+    (await readFile(logFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line)),
+    [["sessions", "delete", "grok-1"], ["sessions", "delete", "grok-missing"]],
+  );
+  // Real CLI failures propagate instead of pretending deletion succeeded.
+  await writeFile(failFlag, "1");
+  await assert.rejects(adapter.features.deleteSession!("grok-2", root), /delete boom/u);
   assert.ok((await stat(otherDir)).isDirectory());
 });
 
@@ -205,34 +231,30 @@ test("Grok tool activity shows the path for read_file, list_dir and grep", () =>
   });
 });
 
-function signals(used: number, total = 1000000) {
-  return { signals: { contextTokensUsed: used, contextWindowTokens: total, contextWindowUsage: Math.floor(used / total * 100) } };
-}
-
 function contextAndQuota(percent: number | null, quota = weeklyQuota(98)): UsagePart[] {
   return [{ kind: "context", percent }, ...quota];
 }
 
 test("Grok context keeps fractional precision and falls back to an explicit percentage", () => {
   assert.equal(sessionContextPercent({ result: { context: { used: 12345, total: 1000000, usagePct: 1 } } }), 1.2345);
-  assert.equal(storedContextPercent(signals(12345)), 1.2345);
   assert.equal(sessionContextPercent({ result: { context: { usagePct: 12.5 } } }), 12.5);
-  assert.equal(storedContextPercent({ signals: { contextWindowUsage: 12.5 } }), 12.5);
-  assert.equal(storedContextPercent(signals(0)), 0);
-  assert.equal(storedContextPercent(signals(2000000)), 100);
+  assert.equal(sessionContextPercent({ result: { context: { used: 0, total: 1000000, usagePct: 0 } } }), 0);
+  assert.equal(sessionContextPercent({ result: { context: { used: 2000000, total: 1000000 } } }), 100);
 });
 
 test("Grok context stays pending for missing, malformed, and zero-window data", () => {
-  for (const value of [null, {}, [], { signals: {} }, signals(0, 0), signals(10, -1), signals(-1),
-    { signals: { contextTokensUsed: "10", contextWindowTokens: 100 } },
-    { signals: { contextWindowUsage: NaN } }, { signals: { contextWindowUsage: Infinity } }]) {
-    assert.equal(storedContextPercent(value), null);
+  for (const value of [null, {}, [], { result: {} }, { result: { context: {} } },
+    { result: { context: { used: 0, total: 0, usagePct: 0 } } },
+    { result: { context: { used: 10, total: -1 } } },
+    { result: { context: { used: -1, total: 100 } } },
+    { result: { context: { used: "10", total: 100 } } },
+    { result: { context: { usagePct: NaN } } },
+    { result: { context: { usagePct: Infinity } } }]) {
+    assert.equal(sessionContextPercent(value), null);
   }
-  assert.equal(sessionContextPercent({ result: { context: { used: 0, total: 0, usagePct: 0 } } }), null);
-  assert.equal(sessionContextPercent({ result: { context: { used: -1, total: 100 } } }), null);
 });
 
-test("Grok records live context before the reply ends and refreshes it after compaction", async (t) => {
+test("Grok records live context before the reply ends, refreshes after compaction, and clears on delete", async (t) => {
   const { adapter, options } = await setup(t);
   const session = await adapter.startSession(options);
   t.after(() => session.close());
@@ -248,7 +270,8 @@ test("Grok records live context before the reply ends and refreshes it after com
   await resumed.close();
   assert.deepEqual(await usage(), contextAndQuota(0.05, [{ kind: "unavailable" }]));
   assert.equal(await readFile(path.join(options.cwd, "info-reads"), "utf8"), "xx");
-  await assert.rejects(readFile(path.join(options.cwd, "state-reads")), { code: "ENOENT" });
+  await adapter.features.deleteSession!(session.nativeId!, options.cwd);
+  assert.deepEqual(await usage(), contextAndQuota(null, [{ kind: "unavailable" }]));
 });
 
 test("unsupported or slow Grok live context never fails a reply or compaction", async (t) => {
@@ -263,17 +286,6 @@ test("unsupported or slow Grok live context never fails a reply or compaction", 
     await adapter.features.compact!(session);
     assert.ok(Date.now() - started < 1000);
   }
-});
-
-test("a late persisted Grok context cannot replace a newer live context", async (t) => {
-  const { adapter, options } = await setup(t);
-  const session = await adapter.resumeSession("grok-1", options);
-  t.after(() => session.close());
-  await writeFile(path.join(options.cwd, "stored-context.json"), JSON.stringify(signals(500000)));
-  const pending = adapter.features.usage!({ nativeId: "grok-1", cwd: options.cwd, reason: "view", session: async () => null });
-  await waitForFile(path.join(options.cwd, "state-reads"));
-  await collect(session.send("state"));
-  assert.deepEqual(await pending, contextAndQuota(1.2345, [{ kind: "unavailable" }]));
 });
 
 test("a Grok exit during the context read ends the reply once as failed", async (t) => {
@@ -307,116 +319,87 @@ async function waitForFile(filename: string): Promise<void> {
   assert.fail(`Timed out waiting for ${filename}`);
 }
 
-const WEEK = {
-  type: "USAGE_PERIOD_TYPE_WEEKLY",
-  start: "2026-06-01T00:00:00+00:00",
-  end: "2026-06-08T00:00:00+00:00",
-};
+const RESETS_AT = "2026-06-08T00:00:00Z";
 
 function weeklyQuota(left: number | null): UsagePart[] {
   return [{ kind: "quota", window: { minutes: 10080 }, left, resetsAt: "2026-06-08T00:00:00.000Z" }];
 }
 
-test("Grok billing uses the explicit percentage, including zero, ahead of legacy amounts", () => {
+test("Grok usage parses weekly percentage including zero and clamps out-of-range values", () => {
   for (const [used, left] of [[2, 98], [0, 100], [100, 0], [120, 0], [-5, 100]] as const) {
-    assert.deepEqual(usageParts({ config: {
-      creditUsagePercent: used, currentPeriod: WEEK, monthlyLimit: { val: 100 }, used: { val: 50 },
-    } }), weeklyQuota(left));
+    assert.deepEqual(usageParts({
+      status: "ok", plan: "Premium", period: "weekly", usedPercent: used, resetsAt: RESETS_AT,
+    }), weeklyQuota(left));
   }
 });
 
-test("a Grok period without a valid percentage keeps usage unknown", () => {
-  for (const used of [undefined, null, "2", NaN, Infinity]) {
-    assert.deepEqual(usageParts({ config: { currentPeriod: WEEK, creditUsagePercent: used } }), weeklyQuota(null));
+test("a Grok usage payload without a valid percentage keeps usage unknown", () => {
+  for (const usedPercent of [undefined, null, "2", NaN, Infinity]) {
+    assert.deepEqual(usageParts({ status: "ok", period: "weekly", usedPercent, resetsAt: RESETS_AT }), weeklyQuota(null));
   }
-  assert.deepEqual(usageParts({ config: { billingPeriodEnd: WEEK.end } }), [{
+  assert.deepEqual(usageParts({ status: "ok", resetsAt: RESETS_AT }), [{
     kind: "quota", window: { name: "Grok" }, left: null, resetsAt: "2026-06-08T00:00:00.000Z",
   }]);
 });
 
-test("Grok billing falls back to legacy monthly usage and period bounds", () => {
-  const config = {
-    monthlyLimit: { val: 10000 }, used: { val: 2500 },
-    billingPeriodStart: "2026-06-01T00:00:00Z", billingPeriodEnd: "2026-07-01T00:00:00Z",
-  };
-  assert.deepEqual(usageParts({ config }), [{
-    kind: "quota", window: { minutes: 43200 }, left: 75, resetsAt: "2026-07-01T00:00:00.000Z",
-  }]);
-  assert.deepEqual(usageParts({ config: { ...config, currentPeriod: WEEK } }), weeklyQuota(75));
-  assert.deepEqual(usageParts({ config: { ...config, used: { val: 0 }, currentPeriod: WEEK } }), weeklyQuota(100));
-  for (const limit of [0, -1, "10000", Infinity]) {
-    assert.deepEqual(usageParts({ config: { ...config, monthlyLimit: { val: limit }, currentPeriod: WEEK } }), weeklyQuota(null));
-  }
+test("Grok usage selects period window labels without inventing reset dates", () => {
+  assert.deepEqual(usageParts({ status: "ok", period: "daily", usedPercent: 10 }), [
+    { kind: "quota", window: { minutes: 1440 }, left: 90 },
+  ]);
+  assert.deepEqual(usageParts({ status: "ok", period: "monthly", usedPercent: 20 }), [
+    { kind: "quota", window: { name: "Monthly" }, left: 80 },
+  ]);
+  assert.deepEqual(usageParts({ status: "ok", period: "5h", usedPercent: 25, resetsAt: "invalid" }), [
+    { kind: "quota", window: { name: "5h" }, left: 75 },
+  ]);
 });
 
-test("Grok billing selects window labels without inventing reset dates", () => {
-  assert.deepEqual(usageParts({ config: {
-    creditUsagePercent: 20, currentPeriod: { type: "USAGE_PERIOD_TYPE_MONTHLY" },
-  } }), [{ kind: "quota", window: { name: "Monthly" }, left: 80 }]);
-  assert.deepEqual(usageParts({ config: {
-    creditUsagePercent: 20, currentPeriod: { start: "2026-06-01T00:00:00Z", end: "2026-06-01T05:00:00Z" },
-  } }), [{ kind: "quota", window: { minutes: 300 }, left: 80, resetsAt: "2026-06-01T05:00:00.000Z" }]);
-  assert.deepEqual(usageParts({ config: {
-    creditUsagePercent: 20, currentPeriod: { start: WEEK.end, end: "invalid" }, billingPeriodEnd: WEEK.start,
-  } }), [{ kind: "quota", window: { name: "Grok" }, left: 80, resetsAt: "2026-06-01T00:00:00.000Z" }]);
+test("missing, non-ok, or malformed Grok usage data is unavailable", () => {
+  for (const usage of [
+    null, [], {}, { status: "error", period: "weekly", usedPercent: 10 },
+    { status: "unavailable" }, { status: "ok" },
+    { status: "ok", period: "", resetsAt: "invalid", usedPercent: "2" },
+  ]) assert.deepEqual(usageParts(usage), [{ kind: "unavailable" }]);
 });
 
-test("missing or malformed Grok billing data is unavailable", () => {
-  for (const billing of [
-    null, [], {}, { config: null }, { config: [] }, { config: "invalid" }, { config: {} },
-    { config: { currentPeriod: { type: "INVALID", start: "invalid", end: "invalid" } } },
-    { config: { monthlyLimit: { val: 0 }, used: { val: 0 } } },
-    { config: { creditUsagePercent: "2" } },
-  ]) assert.deepEqual(usageParts(billing), [{ kind: "unavailable" }]);
-});
-
-/** Account-only ACP fixture: unexpected session or prompt calls fail rather than touching a real CLI. */
-const FAKE_BILLING_GROK = `#!/usr/bin/env node
+/** Account-only CLI fixture: expects `grok usage --json` without opening ACP or a session. */
+const FAKE_USAGE_GROK = `#!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-assert.deepEqual(process.argv.slice(2), ["agent", "--no-leader", "stdio"]);
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+assert.deepEqual(process.argv.slice(2), ["usage", "--json"]);
 appendFileSync("starts", JSON.stringify({ pid: process.pid }) + "\\n");
 const mode = readFileSync("mode", "utf8");
-const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
-let initialized = false;
 let helper;
 process.on("SIGTERM", () => {
   if (helper && helper.exitCode === null && helper.signalCode === null) helper.once("exit", () => process.exit(0));
   else process.exit(0);
 });
-createInterface({ input: process.stdin }).on("line", (line) => {
-  const m = JSON.parse(line);
-  appendFileSync("requests", JSON.stringify({ pid: process.pid, method: m.method, params: m.params }) + "\\n");
-  if (m.method === "initialize") {
-    if (mode === "init-hang") { setInterval(() => {}, 1000); return; }
-    initialized = true;
-    send({ id: m.id, result: {} });
-  } else if (m.method === "_x.ai/billing") {
-    assert.equal(initialized, true);
-    assert.deepEqual(m.params, {});
-    if (mode === "error") { send({ id: m.id, error: { code: -32601, message: "Method not found" } }); return; }
-    if (mode === "exit") { process.exit(1); }
-    if (mode === "hang") {
-      helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-      writeFileSync("helper.pid", String(helper.pid));
-      setInterval(() => {}, 1000);
-      return;
-    }
-    setTimeout(() => send({ id: m.id, result: JSON.parse(readFileSync("billing.json", "utf8")) }), 30);
-  } else if (m.method === "_x.ai/session/state") {
-    assert.equal(initialized, true);
-    // The child resolves cwd symlinks, including macOS's /var alias for /private/var.
-    assert.equal(realpathSync(m.params.cwd), realpathSync(process.cwd()));
-    appendFileSync("state-reads", "x");
-    const stateMode = readFileSync("state-mode", "utf8");
-    if (stateMode === "error") { send({ id: m.id, error: { code: -32601, message: "Unsupported state" } }); return; }
-    if (stateMode === "hang") return;
-    const state = JSON.parse(readFileSync("states.json", "utf8"))[m.params.sessionId] ?? {};
-    setTimeout(() => send({ id: m.id, result: state }), stateMode === "slow" ? 300 : 5);
-  } else send({ id: m.id, error: { code: -32601, message: "Unexpected method" } });
-});
+if (mode === "error") {
+  console.error("usage failed");
+  process.exit(1);
+}
+if (mode === "bad-json") {
+  console.log("not json");
+  process.exit(0);
+}
+if (mode === "hang" || mode === "stubborn-child") {
+  const script = mode === "stubborn-child"
+    ? "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync('helper.pid', String(process.pid)); setInterval(() => {}, 1000);"
+    : "require('node:fs').writeFileSync('helper.pid', String(process.pid)); setInterval(() => {}, 1000);";
+  helper = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+  if (mode === "stubborn-child") {
+    // Parent exits immediately on SIGTERM while its child ignores SIGTERM.
+    process.removeAllListeners("SIGTERM");
+    process.on("SIGTERM", () => process.exit(0));
+  }
+  setInterval(() => {}, 1000);
+} else {
+  setTimeout(() => {
+    console.log(readFileSync("usage.json", "utf8"));
+    process.exit(0);
+  }, 30);
+}
 `;
 
 async function readStarts(cwd: string): Promise<Array<{ pid: number }>> {
@@ -433,8 +416,8 @@ function processExists(pid: number): boolean {
   }
 }
 
-async function setupBilling(t: test.TestContext, mode = "success", usageTimeoutMs = 2000, contextTimeoutMs = 2000) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "lanting-grok-billing-"));
+async function setupUsage(t: test.TestContext, mode = "success", usageTimeoutMs = 2000) {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lanting-grok-usage-"));
   t.after(async () => {
     for (const { pid } of await readStarts(cwd)) {
       try { process.kill(-pid, "SIGKILL"); } catch { /* Already closed. */ }
@@ -442,73 +425,79 @@ async function setupBilling(t: test.TestContext, mode = "success", usageTimeoutM
     await rm(cwd, { recursive: true, force: true });
   });
   const executable = path.join(cwd, "grok");
-  await writeFile(executable, FAKE_BILLING_GROK);
+  await writeFile(executable, FAKE_USAGE_GROK);
   await chmod(executable, 0o700);
   await writeFile(path.join(cwd, "mode"), mode);
-  await writeFile(path.join(cwd, "state-mode"), "success");
-  await writeFile(path.join(cwd, "states.json"), JSON.stringify({ "existing-chat": signals(25000) }));
-  await writeFile(path.join(cwd, "billing.json"), JSON.stringify({ config: { creditUsagePercent: 2, currentPeriod: WEEK } }));
-  const adapter = new GrokAdapter({ executable, grokHome: path.join(cwd, "grok-home"), usageTimeoutMs, contextTimeoutMs });
+  await writeFile(path.join(cwd, "usage.json"), JSON.stringify({
+    status: "ok", plan: "Premium", period: "weekly", usedPercent: 2, resetsAt: RESETS_AT,
+  }));
+  const adapter = new GrokAdapter({ executable, grokHome: path.join(cwd, "grok-home"), usageTimeoutMs });
   const usage = (useProxy?: boolean, nativeId = "existing-chat") => adapter.features.usage!({
     nativeId, cwd, reason: "view", ...(useProxy === undefined ? {} : { useProxy }),
-    session: async () => { throw new Error("Billing must not open a chat session."); },
+    session: async () => { throw new Error("Usage lookup must not open a chat session."); },
   } satisfies UsageRequest);
   return { adapter, cwd, usage };
 }
 
-test("Grok account usage initializes ACP, reads billing, and closes without opening a session", async (t) => {
-  const { cwd, usage } = await setupBilling(t);
-  assert.deepEqual(await usage(), contextAndQuota(2.5));
-  const requests = (await readFile(path.join(cwd, "requests"), "utf8")).trim().split("\n")
-    .map((line) => JSON.parse(line));
-  assert.deepEqual(requests.map((request) => request.method), ["initialize", "_x.ai/billing", "_x.ai/session/state"]);
+test("Grok account usage runs `grok usage --json` and exits cleanly without opening a session", async (t) => {
+  const { cwd, usage } = await setupUsage(t);
+  assert.deepEqual(await usage(), contextAndQuota(null));
   const starts = await readStarts(cwd);
   assert.equal(starts.length, 1);
   assert.equal(processExists(starts[0]!.pid), false);
-  await writeFile(path.join(cwd, "billing.json"), JSON.stringify({ config: { currentPeriod: WEEK } }));
-  assert.deepEqual(await usage(), contextAndQuota(2.5, weeklyQuota(null)));
+  await writeFile(path.join(cwd, "usage.json"), JSON.stringify({
+    status: "ok", period: "weekly", resetsAt: RESETS_AT,
+  }));
+  assert.deepEqual(await usage(), contextAndQuota(null, weeklyQuota(null)));
   assert.equal((await readStarts(cwd)).length, 2);
 });
 
 test("concurrent Grok account queries merge by proxy channel, with fresh reads after completion", async (t) => {
-  const { cwd, usage } = await setupBilling(t);
+  const { cwd, usage } = await setupUsage(t);
   assert.deepEqual(await Promise.all([usage(), usage(true), usage(false), usage(false)]),
-    Array.from({ length: 4 }, () => contextAndQuota(2.5)));
+    Array.from({ length: 4 }, () => contextAndQuota(null)));
   assert.equal((await readStarts(cwd)).length, 2);
-  await writeFile(path.join(cwd, "billing.json"), JSON.stringify({ config: { creditUsagePercent: 25, currentPeriod: WEEK } }));
-  assert.deepEqual(await usage(), contextAndQuota(2.5, weeklyQuota(75)));
+  await writeFile(path.join(cwd, "usage.json"), JSON.stringify({
+    status: "ok", period: "weekly", usedPercent: 25, resetsAt: RESETS_AT,
+  }));
+  assert.deepEqual(await usage(), contextAndQuota(null, weeklyQuota(75)));
   assert.equal((await readStarts(cwd)).length, 3);
 });
 
-test("Grok billing RPC errors and early exits are unavailable and allow the next query to recover", async (t) => {
-  const { cwd, usage } = await setupBilling(t, "error");
-  assert.deepEqual(await usage(), contextAndQuota(2.5, [{ kind: "unavailable" }]));
-  await writeFile(path.join(cwd, "mode"), "exit");
-  assert.deepEqual(await usage(), contextAndQuota(2.5, [{ kind: "unavailable" }]));
+test("Grok usage CLI errors and malformed output are unavailable and allow the next query to recover", async (t) => {
+  const { cwd, usage } = await setupUsage(t, "error");
+  assert.deepEqual(await usage(), contextAndQuota(null, [{ kind: "unavailable" }]));
+  await writeFile(path.join(cwd, "mode"), "bad-json");
+  assert.deepEqual(await usage(), contextAndQuota(null, [{ kind: "unavailable" }]));
   await writeFile(path.join(cwd, "mode"), "success");
-  assert.deepEqual(await usage(), contextAndQuota(2.5));
+  assert.deepEqual(await usage(), contextAndQuota(null));
   const starts = await readStarts(cwd);
   assert.equal(starts.length, 3);
   assert.ok(starts.every(({ pid }) => !processExists(pid)));
 });
 
-test("a hung Grok billing query times out, reaps its process group, and permits a fresh query", async (t) => {
-  const { cwd, usage } = await setupBilling(t, "hang", 500);
+test("a hung Grok usage query times out, reaps its process group, and permits a fresh query", async (t) => {
+  const { cwd, usage } = await setupUsage(t, "hang", 1500);
   const started = Date.now();
-  assert.deepEqual(await usage(), contextAndQuota(2.5, [{ kind: "unavailable" }]));
-  assert.ok(Date.now() - started < 3000);
+  assert.deepEqual(await usage(), contextAndQuota(null, [{ kind: "unavailable" }]));
+  assert.ok(Date.now() - started < 5000);
   const helperPid = Number(await readFile(path.join(cwd, "helper.pid"), "utf8"));
   assert.equal(processExists(helperPid), false);
   assert.ok((await readStarts(cwd)).every(({ pid }) => !processExists(pid)));
   await writeFile(path.join(cwd, "mode"), "success");
-  assert.deepEqual(await usage(), contextAndQuota(2.5));
+  assert.deepEqual(await usage(), contextAndQuota(null));
 });
 
-test("the Grok quota deadline also covers initialization", async (t) => {
-  const { cwd, usage } = await setupBilling(t, "init-hang", 500);
+test("a Grok timeout still SIGKILLs descendants that ignore SIGTERM after the parent exits", async (t) => {
+  const { cwd, usage } = await setupUsage(t, "stubborn-child", 1500);
   const started = Date.now();
   assert.deepEqual(await usage(), contextAndQuota(null, [{ kind: "unavailable" }]));
-  assert.ok(Date.now() - started < 3000);
+  assert.ok(Date.now() - started < 5000);
+  const helperPid = Number(await readFile(path.join(cwd, "helper.pid"), "utf8"));
+  t.after(() => {
+    try { process.kill(helperPid, "SIGKILL"); } catch { /* Already reaped. */ }
+  });
+  assert.equal(processExists(helperPid), false);
   assert.ok((await readStarts(cwd)).every(({ pid }) => !processExists(pid)));
 });
 
@@ -518,45 +507,4 @@ test("a missing Grok executable is unavailable rather than leaving a pending que
   assert.deepEqual(await adapter.features.usage!({
     nativeId: "existing-chat", cwd: options.cwd, reason: "view", session: async () => null,
   }), contextAndQuota(null, [{ kind: "unavailable" }]));
-});
-
-test("Grok persisted context failure or timeout leaves quota available and can be retried", async (t) => {
-  const { cwd, usage } = await setupBilling(t, "success", 2000, 40);
-  for (const mode of ["error", "hang"]) {
-    await writeFile(path.join(cwd, "state-mode"), mode);
-    assert.deepEqual(await usage(), contextAndQuota(null));
-  }
-  await writeFile(path.join(cwd, "state-mode"), "success");
-  assert.deepEqual(await usage(), contextAndQuota(2.5));
-});
-
-test("concurrent Grok sessions share billing but load and deduplicate their own persisted contexts", async (t) => {
-  const { cwd, usage } = await setupBilling(t);
-  await writeFile(path.join(cwd, "states.json"), JSON.stringify({ first: signals(100000), second: signals(200000) }));
-  await writeFile(path.join(cwd, "state-mode"), "slow");
-  assert.deepEqual(await Promise.all([usage(true, "first"), usage(true, "second"), usage(true, "second")]),
-    [contextAndQuota(10), contextAndQuota(20), contextAndQuota(20)]);
-  const requests = (await readFile(path.join(cwd, "requests"), "utf8")).trim().split("\n")
-    .map((line) => JSON.parse(line));
-  assert.equal(requests.filter((request) => request.method === "_x.ai/billing").length, 1);
-  assert.deepEqual(requests.filter((request) => request.method === "_x.ai/session/state")
-    .map((request) => request.params.sessionId).sort(), ["first", "second"]);
-  assert.equal((await readStarts(cwd)).length, 2);
-});
-
-test("deleting a Grok session clears its cached context", async (t) => {
-  const { adapter, cwd, usage } = await setupBilling(t);
-  assert.deepEqual(await usage(), contextAndQuota(2.5));
-  await adapter.features.deleteSession!("existing-chat", cwd);
-  await writeFile(path.join(cwd, "states.json"), "{}");
-  assert.deepEqual(await usage(), contextAndQuota(null));
-});
-
-test("a pending Grok context read cannot repopulate a deleted session's cache", async (t) => {
-  const { adapter, cwd, usage } = await setupBilling(t);
-  await writeFile(path.join(cwd, "state-mode"), "slow");
-  const pending = usage();
-  await waitForFile(path.join(cwd, "state-reads"));
-  await adapter.features.deleteSession!("existing-chat", cwd);
-  assert.deepEqual(await pending, contextAndQuota(null));
 });

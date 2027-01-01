@@ -82,16 +82,8 @@ export class AcpClient extends EventEmitter {
     return this.#initialize;
   }
 
-  async billing(): Promise<unknown> {
-    return await this.request("_x.ai/billing", {});
-  }
-
   async sessionInfo(sessionId: string): Promise<unknown> {
     return await this.request("_x.ai/session/info", { sessionId });
-  }
-
-  async sessionState(sessionId: string, cwd: string): Promise<unknown> {
-    return await this.request("_x.ai/session/state", { sessionId, cwd });
   }
 
   /**
