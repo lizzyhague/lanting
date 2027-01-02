@@ -2231,10 +2231,10 @@ function memberRow(group, agent) {
   const settings = group.settings?.[agent] ?? { model: null, effort: null, permission: null };
   if (unavailable) {
     row.append(...settingControls(
-      { models: [], permissions: [] },
+      { models: [], permissions: [], modes: [] },
       settings,
       true,
-      { model: true, permission: true },
+      { model: true, permission: true, mode: false },
       () => {},
       true,
     ));
@@ -2259,6 +2259,7 @@ function memberRow(group, agent) {
     {
       model: memberSupports(group, agent, "models"),
       permission: memberSupports(group, agent, "permissions"),
+      mode: memberSupports(group, agent, "modes"),
     },
     (next) => void saveSettings(agent, next),
   ));
@@ -2266,18 +2267,21 @@ function memberRow(group, agent) {
   return row;
 }
 
-/** Model, reasoning effort and permission selects, plus a description of the current permission. Shared by the member settings dialog and the settings page. */
+/** Model, reasoning effort and permission selects, plus optional session mode and descriptions. Shared by the member settings dialog and the settings page. */
 function settingControls(catalog, settings, locked, supports, save, unavailable = false) {
   const model = catalog.models.find((item) => item.id === settings.model) ?? null;
   const modelUnavailable = unavailable ? t("setting.notConnected") : supports.model ? null : t("setting.unsupported");
   const permissionUnavailable = unavailable
     ? t("setting.notConnected")
     : supports.permission ? null : t("setting.unsupported");
+  const modelGroupLabel = (group) =>
+    group === "common" ? t("setting.modelGroup.common") : group === "more" ? t("setting.modelGroup.more") : group;
   const modelSelect = settingSelect(t("setting.model"), settings.model, catalog.models.map((item) => ({
     value: item.id,
     label: item.label,
     title: [item.description, item.defaultEffort ? t("setting.defaultEffort", { effort: item.defaultEffort }) : ""]
       .filter(Boolean).join(" · "),
+    ...(item.group ? { group: item.group, groupLabel: modelGroupLabel(item.group) } : {}),
   })), locked || !supports.model, modelUnavailable);
   const effortSelect = settingSelect(t("setting.effort"), settings.effort, (model?.efforts ?? []).map((effort) => ({
     value: effort,
@@ -2307,6 +2311,27 @@ function settingControls(catalog, settings, locked, supports, save, unavailable 
   const permission = catalog.permissions.find((item) => item.id === settings.permission);
   const description = permission ? localText(permission.descriptionText, permission.description) : "";
   if (description) controls.push(statusLine(description));
+
+  const modes = Array.isArray(catalog.modes) ? catalog.modes : [];
+  if (!unavailable && supports.mode && modes.length > 0) {
+    const defaultMode = modes.find((item) => item.id === "default" && !item.disabled)?.id
+      ?? modes.find((item) => !item.disabled)?.id
+      ?? modes[0].id;
+    const selectedMode = settings.mode || defaultMode;
+    const modeSelect = settingSelect(t("setting.mode"), selectedMode, modes.map((item) => ({
+      value: item.id,
+      label: permissionLabel(item),
+      title: localText(item.descriptionText, item.description),
+      disabled: item.disabled,
+    })), locked, null, false);
+    modeSelect.select.addEventListener("change", () => {
+      save({ ...settings, mode: modeSelect.select.value || null });
+    });
+    controls.push(modeSelect.label);
+    const mode = modes.find((item) => item.id === selectedMode);
+    const modeDescription = mode ? localText(mode.descriptionText, mode.description) : "";
+    if (modeDescription) controls.push(statusLine(modeDescription));
+  }
   return controls;
 }
 
@@ -2371,20 +2396,52 @@ function toolLabel(source) {
 
 /**
  * The first option shows "default", or unavailableLabel (the reason it can't be chosen) when given; when available,
- * the current value is shown even if it isn't in the list.
+ * the current value is shown even if it isn't in the list. Options carrying group metadata are rendered in optgroups.
  */
-function settingSelect(labelText, value, options, disabled, unavailableLabel = null) {
+function settingSelect(labelText, value, options, disabled, unavailableLabel = null, includeDefault = true) {
   const label = document.createElement("label");
   label.className = "setting";
   const caption = document.createElement("span");
   caption.textContent = labelText;
   const select = document.createElement("select");
-  select.add(new Option(unavailableLabel ?? t("setting.default"), ""));
-  for (const option of options) {
+  const makeOption = (option) => {
     const element = new Option(option.label, option.value);
     if (option.title) element.title = option.title;
     element.disabled = option.disabled === true;
-    select.add(element);
+    return element;
+  };
+  if (includeDefault || unavailableLabel !== null) {
+    select.add(new Option(unavailableLabel ?? t("setting.default"), ""));
+  }
+  if (options.some((option) => option.group)) {
+    const groups = new Map();
+    const ungrouped = [];
+    for (const option of options) {
+      if (!option.group) {
+        ungrouped.push(option);
+        continue;
+      }
+      let bucket = groups.get(option.group);
+      if (!bucket) {
+        bucket = { label: option.groupLabel ?? option.group, items: [] };
+        groups.set(option.group, bucket);
+      }
+      bucket.items.push(option);
+    }
+    const orderedKeys = [
+      ...["common", "more"].filter((key) => groups.has(key)),
+      ...[...groups.keys()].filter((key) => key !== "common" && key !== "more"),
+    ];
+    for (const option of ungrouped) select.add(makeOption(option));
+    for (const key of orderedKeys) {
+      const bucket = groups.get(key);
+      const groupElement = document.createElement("optgroup");
+      groupElement.label = bucket.label;
+      for (const option of bucket.items) groupElement.append(makeOption(option));
+      select.append(groupElement);
+    }
+  } else {
+    for (const option of options) select.add(makeOption(option));
   }
   if (unavailableLabel === null && value && !options.some((option) => option.value === value)) {
     select.add(new Option(t("setting.notInList", { value }), value));
@@ -2859,10 +2916,10 @@ function settingsAgentRow(agent) {
   const entry = kindAvailable ? state.settingsCatalogs.get(settingsCatalogKey(agent.id, agent.kind, agent.useProxy)) : null;
   if (!kindAvailable) {
     defaultsContent.append(...settingControls(
-      { models: [], permissions: [] },
+      { models: [], permissions: [], modes: [] },
       agent.defaults,
       true,
-      { model: true, permission: true },
+      { model: true, permission: true, mode: false },
       () => {},
     ));
     defaultsContent.append(statusLine(agent.kind === null
@@ -2880,6 +2937,7 @@ function settingsAgentRow(agent) {
       {
         model: kindSupports(state.agentKinds, agent.kind, "models"),
         permission: kindSupports(state.agentKinds, agent.kind, "permissions"),
+        mode: kindSupports(state.agentKinds, agent.kind, "modes"),
       },
       (next) => void saveDefaults(agent.id, next),
     ));

@@ -35,6 +35,7 @@ test("member controls disable unavailable or unsupported actions with an explici
   assert.match(member, /"member\.compactUnsupported"/u);
   assert.match(member, /memberSupports\(group, agent, "models"\)/u);
   assert.match(member, /memberSupports\(group, agent, "permissions"\)/u);
+  assert.match(member, /memberSupports\(group, agent, "modes"\)/u);
 
   const controls = body("function settingControls(", "/** The first option shows \"default\"");
   assert.match(controls, /unavailable \? t\("setting\.notConnected"\)/u);
@@ -46,6 +47,7 @@ test("member controls disable unavailable or unsupported actions with an explici
   const settings = body("function settingsAgentRow(", "function colorPicker(");
   assert.match(settings, /kindSupports\(state\.agentKinds, agent\.kind, "models"\)/u);
   assert.match(settings, /kindSupports\(state\.agentKinds, agent\.kind, "permissions"\)/u);
+  assert.match(settings, /kindSupports\(state\.agentKinds, agent\.kind, "modes"\)/u);
 });
 
 test("the usage menu lists usable members, marks the choice, and keeps an off item", () => {
